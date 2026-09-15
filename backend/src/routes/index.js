@@ -1,0 +1,24 @@
+/**
+ * routes/index.js — Route Aggregator
+ *
+ * Mounts all feature routers under their respective API prefixes.
+ * To add a new router: import it and call router.use() below.
+ */
+
+const express = require("express");
+const router = express.Router();
+
+const authRoutes = require("./auth");
+const casesRoutes = require("./cases");
+const documentsRoutes = require("./documents");
+const evidenceRoutes = require("./evidence");
+const searchRoutes = require("./search");
+
+// ── API Routes ────────────────────────────────────────────────────────────────
+router.use("/auth", authRoutes);
+router.use("/cases", casesRoutes);
+router.use("/documents", documentsRoutes);
+router.use("/evidence", evidenceRoutes);
+router.use("/search", searchRoutes);
+
+module.exports = router;

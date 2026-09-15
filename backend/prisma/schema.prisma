@@ -1,0 +1,95 @@
+// This is your Prisma schema file.
+// Learn more about it in the docs: https://pris.ly/d/prisma-schema
+//
+// ⚠️  SKELETON SCHEMA — Only id + timestamps are implemented.
+//     Full field definitions are documented in /docs/schema.md
+//     Each developer should add their model's fields before running migrations.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── User ─────────────────────────────────────────────────────────────────────
+// Full schema: /docs/schema.md#user
+// TODO (Dev 1): Add name, email, passwordHash, role, badgeNumber, department, isActive
+model User {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations (add when implementing)
+  cases     Case[]
+  auditLogs AuditLog[]
+
+  @@map("users")
+}
+
+// ─── Case ─────────────────────────────────────────────────────────────────────
+// Full schema: /docs/schema.md#case
+// TODO (Dev 2): Add caseNumber, title, description, status, priority, assignedUserId, etc.
+model Case {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations (add when implementing)
+  assignedTo   User?      @relation(fields: [userId], references: [id])
+  userId       String?
+  documents    Document[]
+  evidence     Evidence[]
+  auditLogs    AuditLog[]
+
+  @@map("cases")
+}
+
+// ─── Document ─────────────────────────────────────────────────────────────────
+// Full schema: /docs/schema.md#document
+// TODO (Dev 3): Add title, fileUrl, fileType, fileSizeBytes, uploadedById, caseId, etc.
+model Document {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations (add when implementing)
+  case      Case?    @relation(fields: [caseId], references: [id])
+  caseId    String?
+
+  @@map("documents")
+}
+
+// ─── Evidence ─────────────────────────────────────────────────────────────────
+// Full schema: /docs/schema.md#evidence
+// TODO (Dev 4): Add evidenceNumber, description, type, location, collectedById,
+//               sha256Hash, blockchainTxHash, chainOfCustody, caseId, etc.
+model Evidence {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations (add when implementing)
+  case      Case?    @relation(fields: [caseId], references: [id])
+  caseId    String?
+
+  @@map("evidence")
+}
+
+// ─── AuditLog ─────────────────────────────────────────────────────────────────
+// Full schema: /docs/schema.md#auditlog
+// TODO: Add action, entityType, entityId, userId, metadata, ipAddress, userAgent
+model AuditLog {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+
+  // Relations (add when implementing)
+  user      User?    @relation(fields: [userId], references: [id])
+  userId    String?
+  case      Case?    @relation(fields: [caseId], references: [id])
+  caseId    String?
+
+  @@map("audit_logs")
+}

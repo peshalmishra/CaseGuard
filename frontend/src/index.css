@@ -1,0 +1,78 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ── Global Base Styles ─────────────────────────────────────────────────────── */
+@layer base {
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    @apply font-sans text-gray-800 bg-gray-50;
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    @apply font-semibold tracking-tight;
+  }
+
+  /* Custom scrollbar */
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { @apply bg-transparent; }
+  ::-webkit-scrollbar-thumb { @apply bg-gray-300 rounded-full; }
+  ::-webkit-scrollbar-thumb:hover { @apply bg-gray-400; }
+}
+
+/* ── Component Utilities ────────────────────────────────────────────────────── */
+@layer components {
+  /* Card */
+  .card {
+    @apply bg-white rounded-xl2 shadow-card border border-gray-100 p-6;
+  }
+  .card-hover {
+    @apply transition-shadow duration-200 hover:shadow-card-hover;
+  }
+
+  /* Badge / Status pill */
+  .badge {
+    @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium;
+  }
+  .badge-active  { @apply badge bg-emerald-100 text-emerald-800; }
+  .badge-pending { @apply badge bg-amber-100 text-amber-800; }
+  .badge-closed  { @apply badge bg-gray-100 text-gray-600; }
+  .badge-urgent  { @apply badge bg-red-100 text-red-800; }
+
+  /* Sidebar nav item */
+  .nav-item {
+    @apply flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium
+           text-charcoal-200 transition-all duration-150
+           hover:bg-white/10 hover:text-white;
+  }
+  .nav-item-active {
+    @apply bg-white/15 text-white;
+  }
+
+  /* Primary button */
+  .btn-primary {
+    @apply inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium
+           bg-accent-500 text-white shadow-sm
+           hover:bg-accent-600 active:bg-accent-700
+           transition-colors duration-150 focus:outline-none focus:ring-2
+           focus:ring-accent-500 focus:ring-offset-2;
+  }
+
+  /* Secondary / ghost button */
+  .btn-secondary {
+    @apply inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium
+           bg-white text-gray-700 border border-gray-200 shadow-sm
+           hover:bg-gray-50 active:bg-gray-100
+           transition-colors duration-150 focus:outline-none focus:ring-2
+           focus:ring-navy-500 focus:ring-offset-2;
+  }
+}

@@ -1,0 +1,156 @@
+# API Conventions
+
+This document defines the conventions all developers must follow when adding new API routes to the backend.
+
+---
+
+## Base URL
+
+All API routes are prefixed with `/api`:
+
+```
+http://localhost:5000/api/<resource>
+```
+
+---
+
+## REST Resource Naming
+
+| Action | Method | Path | Description |
+|---|---|---|---|
+| List | `GET` | `/api/cases` | Paginated list |
+| Create | `POST` | `/api/cases` | Create new record |
+| Read | `GET` | `/api/cases/:id` | Single record |
+| Update | `PUT` | `/api/cases/:id` | Full update |
+| Partial update | `PATCH` | `/api/cases/:id` | Partial update |
+| Delete | `DELETE` | `/api/cases/:id` | Delete / archive |
+| Nested resource | `GET` | `/api/cases/:id/evidence` | Sub-resource list |
+
+**Rules:**
+- Resource names are **plural, lowercase, kebab-case**: `cases`, `evidence-items`, `audit-logs`
+- IDs are **UUID strings**, not integers
+- Avoid verbs in URLs — use the HTTP method to express intent
+- Nested routes max depth: 2 levels (`/cases/:id/evidence`, not `/cases/:id/evidence/:eId/tags`)
+
+---
+
+## Standard Response Shape
+
+Every response — success or failure — returns this JSON structure:
+
+```json
+{
+  "success": true,
+  "data": { ... },
+  "error": null
+}
+```
+
+```json
+{
+  "success": false,
+  "data": null,
+  "error": "Human-readable error message."
+}
+```
+
+### Using the helpers
+
+```js
+// In any route handler:
+res.success(data, statusCode?)   // 200 by default
+res.fail(message, statusCode?)   // 400 by default
+```
+
+### Paginated list responses
+
+```json
+{
+  "success": true,
+  "data": {
+    "items": [ ... ],
+    "total": 142,
+    "page": 1,
+    "limit": 20,
+    "totalPages": 8
+  },
+  "error": null
+}
+```
+
+---
+
+## HTTP Status Codes
+
+| Status | When to use |
+|---|---|
+| `200 OK` | Successful GET, PUT, PATCH |
+| `201 Created` | Successful POST that creates a record |
+| `204 No Content` | Successful DELETE (no body) |
+| `400 Bad Request` | Validation failure, malformed body |
+| `401 Unauthorized` | Missing or invalid JWT |
+| `403 Forbidden` | Valid token but insufficient role |
+| `404 Not Found` | Record not found |
+| `409 Conflict` | Duplicate unique field |
+| `422 Unprocessable Entity` | Business logic violation |
+| `500 Internal Server Error` | Unexpected server error |
+
+---
+
+## Authentication
+
+All protected routes require a `Bearer` token header:
+
+```
+Authorization: Bearer <jwt_token>
+```
+
+Use the `authenticate` middleware:
+```js
+const { authenticate, authorize } = require("../middleware/auth");
+
+router.get("/", authenticate, handler);                        // any logged-in user
+router.delete("/:id", authenticate, authorize("admin"), handler); // admin only
+```
+
+---
+
+## Error Handling
+
+Never throw uncaught errors. Pass errors to the global handler:
+
+```js
+router.get("/:id", authenticate, async (req, res, next) => {
+  try {
+    const record = await prisma.case.findUnique({ where: { id: req.params.id } });
+    if (!record) return res.fail("Case not found.", 404);
+    res.success(record);
+  } catch (err) {
+    next(err); // global errorHandler picks this up
+  }
+});
+```
+
+---
+
+## How to Add a New Route
+
+1. **Create/open** your route file in `backend/src/routes/<module>.js`
+2. **Define** your handler using `async (req, res, next) => { ... }`
+3. **Use** `res.success()` / `res.fail()` — never `res.json()` directly
+4. **Protect** with `authenticate` (and `authorize()` for admin-only actions)
+5. **Wrap** async logic in `try/catch` and call `next(err)` on error
+6. Your file is already mounted in `routes/index.js` — no registration needed
+
+---
+
+## Query Parameter Conventions
+
+| Param | Type | Description |
+|---|---|---|
+| `page` | integer ≥ 1 | Page number (default: 1) |
+| `limit` | integer 1–100 | Items per page (default: 20) |
+| `sort` | string | Field to sort by (e.g., `createdAt`) |
+| `order` | `asc` \| `desc` | Sort direction (default: `desc`) |
+| `q` | string | Search query |
+| `status` | string | Filter by status enum value |
