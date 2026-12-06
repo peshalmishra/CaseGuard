@@ -9,6 +9,8 @@ networks:
 volumes:
   postgres_data:
     driver: local
+  storage_data:
+    driver: local
 
 # ─── Services ──────────────────────────────────────────────────────────────────
 services:
@@ -48,11 +50,15 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-legaldb_user}:${POSTGRES_PASSWORD:-supersecretpassword}@postgres:5432/${POSTGRES_DB:-legaldb}
       JWT_SECRET: ${JWT_SECRET:-dev_jwt_secret_change_in_production}
       DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-}
+      STORAGE_LOCAL_DIR: /app/storage
+      FILE_ENCRYPTION_KEY: ${FILE_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-25}
     ports:
       - "${BACKEND_PORT:-5000}:5000"
     volumes:
       - ../backend:/app
       - /app/node_modules        # anonymous volume prevents host node_modules override
+      - storage_data:/app/storage
     networks:
       - legal_net
     depends_on:

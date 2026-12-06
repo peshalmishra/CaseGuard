@@ -25,6 +25,12 @@ const {
   createRequireCaseAccess,
 } = require("../middleware/auth");
 const { recordAuditLog } = require("../utils/audit");
+const { createUploadMiddleware } = require("../middleware/upload");
+const { LocalEncryptedStorage } = require("../services/storage/LocalEncryptedStorage");
+const {
+  createDocumentWithV1,
+  sanitizeDocument,
+} = require("../services/documentService");
 
 const CASE_STATUSES = [
   "OPEN",
@@ -115,6 +121,20 @@ const assignmentSchema = z.object({
   roleOnCase: z.string().trim().min(2, "Role on case is required.").max(80),
 });
 
+const uploadDocMetaSchema = z.object({
+  title: z.string().trim().min(2).max(200).optional(),
+  description: z.string().trim().max(4000).optional().nullable(),
+  summary: z.string().trim().max(4000).optional().nullable(),
+  documentType: z
+    .enum(["REPORT", "WARRANT", "AFFIDAVIT", "FORENSIC_LAB", "COURT_FILING", "PHOTO", "OTHER"])
+    .default("OTHER"),
+  isConfidential: z
+    .union([z.boolean(), z.enum(["true", "false"])])
+    .transform((v) => v === true || v === "true")
+    .default(false),
+  reason: z.string().trim().max(500).optional(),
+});
+
 const uuidParamSchema = z.string().uuid("Invalid UUID format.");
 
 function formatZodError(error) {
@@ -148,7 +168,12 @@ function generateCaseNumber() {
   return `CR-${year}-${rand}`;
 }
 
-function createCasesRouter({ db = prisma, authMiddleware = authenticate } = {}) {
+function createCasesRouter({
+  db = prisma,
+  authMiddleware = authenticate,
+  storage = new LocalEncryptedStorage(),
+  uploadMiddleware = createUploadMiddleware(),
+} = {}) {
   const router = express.Router();
   const requireCaseAccess = createRequireCaseAccess(db);
 
@@ -839,6 +864,74 @@ function createCasesRouter({ db = prisma, authMiddleware = authenticate } = {}) 
         events.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
 
         return res.success({ timeline: events });
+      } catch (err) {
+        return next(err);
+      }
+    }
+  );
+
+  // ── GET /api/cases/:id/documents ────────────────────────────────────────────
+  router.get(
+    "/:id/documents",
+    requirePermission("document:view"),
+    requireCaseAccess,
+    async (req, res, next) => {
+      try {
+        const idCheck = uuidParamSchema.safeParse(req.params.id);
+        if (!idCheck.success) return res.fail(formatZodError(idCheck.error), 400);
+
+        const docs = await db.document.findMany({
+          where: { caseId: req.params.id },
+          orderBy: { createdAt: "desc" },
+          include: {
+            uploadedBy: { select: SAFE_ACTOR_SELECT },
+            versions: {
+              orderBy: { versionNumber: "desc" },
+              take: 1,
+              include: { author: { select: SAFE_ACTOR_SELECT } },
+            },
+          },
+        });
+
+        return res.success({ documents: docs.map(sanitizeDocument) });
+      } catch (err) {
+        return next(err);
+      }
+    }
+  );
+
+  // ── POST /api/cases/:id/documents ───────────────────────────────────────────
+  router.post(
+    "/:id/documents",
+    requirePermission("document:upload"),
+    requireCaseAccess,
+    uploadMiddleware,
+    async (req, res, next) => {
+      try {
+        const idCheck = uuidParamSchema.safeParse(req.params.id);
+        if (!idCheck.success) return res.fail(formatZodError(idCheck.error), 400);
+
+        if (!req.file) {
+          return res.fail("File upload is required.", 400);
+        }
+
+        const parsed = uploadDocMetaSchema.safeParse(req.body);
+        if (!parsed.success) {
+          return res.fail(formatZodError(parsed.error), 400);
+        }
+
+        const result = await createDocumentWithV1({
+          db,
+          storage,
+          caseId: req.params.id,
+          user: req.user,
+          file: req.file,
+          meta: parsed.data,
+          ipAddress: req.ip || null,
+          userAgent: req.headers["user-agent"] || null,
+        });
+
+        return res.success(result, 201);
       } catch (err) {
         return next(err);
       }

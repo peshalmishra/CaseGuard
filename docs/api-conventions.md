@@ -184,3 +184,15 @@ router.get("/:id", authenticate, async (req, res, next) => {
 - `POST /api/cases/:id/assignments` / `DELETE /api/cases/:id/assignments/:userId` — Assign/unassign participants (`case:assign`).
 - `GET /api/cases/:id/timeline` — Chronological timeline derived from `AuditLog`, `DocumentVersion`, `Evidence`, and `EvidenceTransfer`.
 - `GET /api/dashboard/stats` — Live counts (`activeCases`, `documents`, `evidence`, `auditEvents24h`) and recent audit activity.
+
+---
+
+## Secure Document Management Endpoints
+
+- `POST /api/cases/:id/documents` — Multipart upload (`file`, `title`, `documentType`, `description`, `isConfidential`); enforces size/MIME limits, hashes plaintext SHA-256, encrypts via AES-256-GCM (`StorageService`), and creates `Document` + `DocumentVersion` v1.
+- `GET /api/cases/:id/documents` / `GET /api/documents` — List accessible documents (`?caseId=`, `?documentType=`, `?q=`).
+- `GET /api/documents/:id` / `PUT /api/documents/:id` — Read or update document metadata.
+- `POST /api/documents/:id/versions` — Multipart upload appending immutable version `N+1` with `previousHash = vN.sha256` and required `reason`.
+- `GET /api/documents/:id/versions` — List immutable version history.
+- `GET /api/documents/:id/download` — Decrypt stored file (verifies integrity before streaming; optional `?version=N`).
+- `POST /api/documents/:id/verify` — Re-hashes stored decrypted file(s) and verifies version hash chain, returning `MATCH` or `MISMATCH` with details.

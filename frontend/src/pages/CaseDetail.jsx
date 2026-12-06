@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import api from "../api/client";
+import DocumentUploadModal from "../components/DocumentUploadModal";
+import DocumentVersionDrawer from "../components/DocumentVersionDrawer";
 import { formatRoleLabel, useAuth } from "../context/AuthContext";
 import {
   CASE_PRIORITY_META,
   CASE_STATUS_META,
   LIFECYCLE_STAGES,
 } from "../utils/caseConstants";
+import {
+  DOCUMENT_TYPE_META,
+  downloadDocumentFile,
+  formatBytes,
+} from "../utils/documentConstants";
 
 const TABS = [
   { id: "overview", label: "Overview" },
@@ -55,6 +62,11 @@ export default function CaseDetail() {
   // Participant assignment
   const [assignUserId, setAssignUserId] = useState("");
   const [roleOnCase, setRoleOnCase] = useState("CO_INVESTIGATOR");
+
+  // Document modals & verification
+  const [docUploadOpen, setDocUploadOpen] = useState(false);
+  const [drawerDoc, setDrawerDoc] = useState(null);
+  const [docVerifyResults, setDocVerifyResults] = useState({});
 
   const loadCaseDetail = useCallback(async () => {
     setLoading(true);
@@ -482,35 +494,121 @@ export default function CaseDetail() {
       )}
 
       {activeTab === "documents" && (
-        <div className="card space-y-3">
-          <h3 className="font-semibold text-gray-900">Case Documents</h3>
+        <div className="card space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="font-semibold text-gray-900">Case Documents</h3>
+            {can("document:upload") && (
+              <button
+                type="button"
+                onClick={() => setDocUploadOpen(true)}
+                className="btn-primary text-xs py-1.5"
+              >
+                Upload Document
+              </button>
+            )}
+          </div>
           {caseData.documents?.length === 0 ? (
             <p className="text-sm text-gray-500">No documents attached to this case yet.</p>
           ) : (
             <div className="divide-y divide-gray-100">
               {caseData.documents.map((doc) => {
                 const latest = doc.versions?.[0];
+                const typeMeta =
+                  DOCUMENT_TYPE_META[doc.documentType] || DOCUMENT_TYPE_META.OTHER;
+                const verResult = docVerifyResults[doc.id];
                 return (
-                  <div key={doc.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-semibold text-gray-900">{doc.title}</p>
-                      <p className="text-xs text-gray-500">
-                        {doc.documentType} · v{doc.currentVersion} · Uploaded by {doc.uploadedBy?.name}
-                      </p>
-                      {latest?.sha256 && (
-                        <p className="text-[11px] font-mono text-gray-400 mt-0.5">
-                          SHA-256: {latest.sha256.slice(0, 24)}...
+                  <div key={doc.id} className="py-3 space-y-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className={`badge ${typeMeta.badge}`}>{typeMeta.label}</span>
+                          <p className="text-sm font-semibold text-gray-900">{doc.title}</p>
+                          {verResult && (
+                            <span
+                              className={`badge font-bold ${
+                                verResult.status === "MATCH"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-red-100 text-red-800"
+                              }`}
+                            >
+                              {verResult.status === "MATCH" ? "VERIFIED" : "TAMPERED"}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-gray-500 mt-0.5">
+                          v{doc.currentVersion} · {formatBytes(latest?.size)} · Uploaded by{" "}
+                          {doc.uploadedBy?.name}
                         </p>
-                      )}
+                        {latest?.sha256 && (
+                          <p className="text-[11px] font-mono text-gray-400 mt-0.5">
+                            SHA-256: {latest.sha256.slice(0, 24)}...
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadDocumentFile(doc.id, doc.currentVersion, doc.title).catch((err) =>
+                              setError(err.response?.data?.error || "Download failed.")
+                            )
+                          }
+                          className="btn-secondary text-xs py-1 px-2.5"
+                        >
+                          Download
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDrawerDoc(doc)}
+                          className="btn-secondary text-xs py-1 px-2.5"
+                        >
+                          Versions
+                        </button>
+                        {can("document:verify") && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await api.post(`/documents/${doc.id}/verify`, {});
+                                setDocVerifyResults((prev) => ({
+                                  ...prev,
+                                  [doc.id]: res.data?.data,
+                                }));
+                              } catch (err) {
+                                setError(err.response?.data?.error || "Verification failed.");
+                              }
+                            }}
+                            className="btn-primary text-xs py-1 px-2.5"
+                          >
+                            Verify Integrity
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <span className="text-xs text-gray-400">
-                      {new Date(doc.createdAt).toLocaleDateString()}
-                    </span>
                   </div>
                 );
               })}
             </div>
           )}
+
+          <DocumentUploadModal
+            isOpen={docUploadOpen}
+            fixedCaseId={id}
+            onClose={() => setDocUploadOpen(false)}
+            onUploaded={() => loadCaseDetail()}
+          />
+
+          <DocumentVersionDrawer
+            documentItem={drawerDoc}
+            initialVerification={drawerDoc ? docVerifyResults[drawerDoc.id] || null : null}
+            onClose={() => setDrawerDoc(null)}
+            onUpdated={(docId, result) => {
+              if (result) {
+                setDocVerifyResults((prev) => ({ ...prev, [docId]: result }));
+              }
+              loadCaseDetail();
+            }}
+          />
         </div>
       )}
 
