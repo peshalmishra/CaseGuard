@@ -20,8 +20,9 @@ build/
 .next/
 out/
 
-# Prisma
-backend/prisma/migrations/
+# Prisma (migrations are committed; ignore local SQLite dev DBs if any)
+*.db
+*.db-journal
 
 # Logs
 logs/

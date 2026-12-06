@@ -1,152 +1,320 @@
 # Database Schema Reference
 
-This document defines the **planned** fields for all models. The current Prisma schema (`backend/prisma/schema.prisma`) only implements `id` + `createdAt` + `updatedAt`. Each developer should add their model's fields before running migrations.
+This document describes the PostgreSQL schema implemented in [`backend/prisma/schema.prisma`](../backend/prisma/schema.prisma).
 
-> All IDs are UUIDs (`String @id @default(uuid())`). All timestamps are UTC.
+> All primary keys are UUIDs (`String @id @default(uuid())`). All timestamps are UTC (`DateTime`).  
+> Hash-chained tables (`ledger_blocks`, `audit_logs`, `evidence_transfers`, `document_versions`) must be written inside database transactions.
 
 ---
 
 ## User
 
-**Owner**: Dev 1 — Auth Module  
 **Table**: `users`
 
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `id` | `String` | PK, UUID | Unique identifier |
 | `email` | `String` | UNIQUE, NOT NULL | Login email address |
-| `passwordHash` | `String` | NOT NULL | bcrypt hash of password |
+| `passwordHash` | `String` | NOT NULL | bcrypt hash of user password (never logged or returned) |
 | `name` | `String` | NOT NULL | Full name |
-| `role` | `Enum` | NOT NULL | `admin`, `investigator`, `prosecutor`, `viewer` |
-| `badgeNumber` | `String` | UNIQUE, nullable | Law enforcement badge number |
-| `department` | `String` | nullable | Department or unit name |
-| `isActive` | `Boolean` | default: `true` | Soft account disable |
-| `lastLoginAt` | `DateTime` | nullable | Last successful login |
-| `createdAt` | `DateTime` | default: `now()` | Record created |
-| `updatedAt` | `DateTime` | auto-update | Record last updated |
+| `role` | `UserRole` | NOT NULL | RBAC role (`ADMIN`, `INVESTIGATING_OFFICER`, `POLICE_OFFICER`, `EVIDENCE_CUSTODIAN`, `FORENSIC_OFFICER`, `PROSECUTOR`, `COURT_OFFICER`, `AUDITOR`) |
+| `badgeNumber` | `String` | UNIQUE, nullable | Law enforcement / court badge identifier |
+| `department` | `String` | nullable | Department or unit |
+| `isActive` | `Boolean` | default `true` | Soft account disable flag |
+| `mfaEnabled` | `Boolean` | default `false` | Whether TOTP MFA is enabled |
+| `mfaSecret` | `String` | nullable | Encrypted MFA secret (never returned) |
+| `publicKey` | `String` | nullable | Ed25519 SPKI PEM public key for signature verification |
+| `encryptedPrivateKey` | `String` | nullable | AES-256-GCM encrypted Ed25519 private key (never logged or returned) |
+| `lastLoginAt` | `DateTime` | nullable | Timestamp of last successful login |
+| `createdAt` | `DateTime` | default `now()` | Record creation time |
+| `updatedAt` | `DateTime` | auto-update | Record last update time |
 
-**Relations**: has many `Case`, `AuditLog`
+**Indexes**: `role`, `isActive`  
+**Relations**: `createdCases`, `caseAssignments`, `uploadedDocuments`, `documentVersions`, `collectedEvidence`, `custodianEvidence`, `transfersFrom`, `transfersTo`, `createdRelationships`, `signatures`, `auditLogs`, `resolvedAlerts`
 
 ---
 
 ## Case
 
-**Owner**: Dev 2 — Cases Module  
 **Table**: `cases`
 
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `id` | `String` | PK, UUID | Unique identifier |
-| `caseNumber` | `String` | UNIQUE, NOT NULL | Human-readable case number (e.g., `CASE-2026-00142`) |
+| `caseNumber` | `String` | UNIQUE, NOT NULL | Human-readable case number (e.g., `CR-2026-0812`) |
 | `title` | `String` | NOT NULL | Short case title |
-| `description` | `String` | nullable | Detailed case description |
-| `status` | `Enum` | NOT NULL | `open`, `active`, `under_review`, `closed`, `archived` |
-| `priority` | `Enum` | NOT NULL | `low`, `medium`, `high`, `urgent` |
-| `incidentDate` | `DateTime` | nullable | Date of the incident |
+| `crimeType` | `String` | NOT NULL | Crime classification / category |
+| `description` | `String` | nullable | Detailed case summary |
+| `status` | `CaseStatus` | default `OPEN` | Case lifecycle status |
+| `priority` | `CasePriority` | default `MEDIUM` | Investigation urgency |
+| `incidentDate` | `DateTime` | nullable | Date/time the incident occurred |
 | `location` | `String` | nullable | Incident location |
-| `assignedUserId` | `String` | FK → User, nullable | Lead investigator |
-| `closedAt` | `DateTime` | nullable | When the case was closed |
-| `createdAt` | `DateTime` | default: `now()` | Record created |
-| `updatedAt` | `DateTime` | auto-update | Record last updated |
+| `tags` | `String[]` | default `[]` | Searchable tags |
+| `createdById` | `String` | FK → `users.id`, NOT NULL | User who opened the case |
+| `closedAt` | `DateTime` | nullable | Closure timestamp |
+| `createdAt` | `DateTime` | default `now()` | Record creation time |
+| `updatedAt` | `DateTime` | auto-update | Record last update time |
 
-**Relations**: belongs to `User` (assignedTo); has many `Document`, `Evidence`, `AuditLog`
+**Indexes**: `status`, `priority`, `crimeType`, `createdById`, `createdAt`  
+**Relations**: `createdBy`, `assignments`, `documents`, `evidence`, `auditLogs`
+
+---
+
+## CaseAssignment
+
+**Table**: `case_assignments`
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `id` | `String` | PK, UUID | Unique identifier |
+| `caseId` | `String` | FK → `cases.id`, NOT NULL | Assigned case |
+| `userId` | `String` | FK → `users.id`, NOT NULL | Assigned user |
+| `roleOnCase` | `String` | NOT NULL | Case-specific role (e.g., `LEAD_INVESTIGATOR`, `ASSIGNED_PROSECUTOR`) |
+| `assignedAt` | `DateTime` | default `now()` | Assignment timestamp |
+| `removedAt` | `DateTime` | nullable | Unassignment timestamp |
+
+**Constraints & Indexes**: `@@unique([caseId, userId])`, `caseId`, `userId`
 
 ---
 
 ## Document
 
-**Owner**: Dev 3 — Documents Module  
 **Table**: `documents`
 
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `id` | `String` | PK, UUID | Unique identifier |
-| `title` | `String` | NOT NULL | Document display title |
+| `title` | `String` | NOT NULL | Document title |
 | `description` | `String` | nullable | Short description |
-| `fileUrl` | `String` | NOT NULL | Storage URL (S3 / local path) |
-| `fileType` | `String` | NOT NULL | MIME type (e.g., `application/pdf`) |
-| `fileSizeBytes` | `Int` | NOT NULL | File size in bytes |
-| `documentType` | `Enum` | NOT NULL | `report`, `warrant`, `court_filing`, `photo`, `other` |
-| `sha256Hash` | `String` | NOT NULL | Integrity hash of file contents |
-| `uploadedById` | `String` | FK → User, NOT NULL | Uploader |
-| `caseId` | `String` | FK → Case, nullable | Associated case |
-| `isConfidential` | `Boolean` | default: `false` | Restricts viewer access |
-| `createdAt` | `DateTime` | default: `now()` | Record created |
-| `updatedAt` | `DateTime` | auto-update | Record last updated |
+| `summary` | `String` | nullable | Extracted or authored summary |
+| `documentType` | `DocumentType` | default `OTHER` | Document category |
+| `caseId` | `String` | FK → `cases.id`, NOT NULL | Parent case |
+| `uploadedById` | `String` | FK → `users.id`, NOT NULL | Original uploader |
+| `currentVersion` | `Int` | default `1` | Latest version number |
+| `isConfidential` | `Boolean` | default `false` | Restricts visibility |
+| `createdAt` | `DateTime` | default `now()` | Record creation time |
+| `updatedAt` | `DateTime` | auto-update | Record last update time |
 
-**Relations**: belongs to `User` (uploadedBy), belongs to `Case`
+**Indexes**: `caseId`, `uploadedById`, `documentType`, `createdAt`
+
+---
+
+## DocumentVersion
+
+**Table**: `document_versions`
+
+Stores immutable version metadata for AES-256-GCM encrypted files on local disk (via `StorageService`). Raw file bytes are never stored on the ledger.
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `id` | `String` | PK, UUID | Unique identifier |
+| `documentId` | `String` | FK → `documents.id`, NOT NULL | Parent document |
+| `versionNumber` | `Int` | NOT NULL | Sequential version (`1`, `2`, ...) |
+| `sha256` | `String` | NOT NULL | SHA-256 hex digest of plaintext file |
+| `previousHash` | `String` | nullable | `sha256` of version `N-1` (`null` for v1) |
+| `authorId` | `String` | FK → `users.id`, NOT NULL | Version author |
+| `reason` | `String` | nullable | Reason for revision/upload |
+| `storagePath` | `String` | NOT NULL | Encrypted file path relative to storage root |
+| `iv` | `String` | NOT NULL | AES-256-GCM initialization vector (hex) |
+| `authTag` | `String` | NOT NULL | AES-256-GCM authentication tag (hex) |
+| `size` | `Int` | NOT NULL | Plaintext file size in bytes |
+| `mimeType` | `String` | NOT NULL | File MIME type |
+| `originalFilename` | `String` | nullable | Original uploaded filename |
+| `blockchainTxHash` | `String` | nullable | Linked `LedgerBlock.blockHash` |
+| `createdAt` | `DateTime` | default `now()` | Version creation timestamp |
+
+**Constraints & Indexes**: `@@unique([documentId, versionNumber])`, `sha256`, `authorId`, `createdAt`
 
 ---
 
 ## Evidence
 
-**Owner**: Dev 4 — Evidence Module  
 **Table**: `evidence`
 
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `id` | `String` | PK, UUID | Unique identifier |
-| `evidenceNumber` | `String` | UNIQUE, NOT NULL | Human-readable tag (e.g., `EVD-2026-00089`) |
-| `description` | `String` | NOT NULL | What the evidence is |
-| `type` | `Enum` | NOT NULL | `physical`, `digital`, `biological`, `documentary`, `testimonial` |
-| `collectionDate` | `DateTime` | NOT NULL | When evidence was collected |
-| `collectionLocation` | `String` | nullable | Where it was collected |
-| `currentLocation` | `String` | nullable | Current storage location |
-| `collectedById` | `String` | FK → User, NOT NULL | Officer who collected it |
-| `caseId` | `String` | FK → Case, NOT NULL | Associated case |
-| `sha256Hash` | `String` | nullable | Hash of digital evidence file |
-| `blockchainTxHash` | `String` | nullable | Blockchain transaction anchoring this hash |
-| `status` | `Enum` | NOT NULL | `active`, `in_lab`, `in_court`, `returned`, `destroyed` |
-| `notes` | `String` | nullable | Additional notes |
-| `createdAt` | `DateTime` | default: `now()` | Record created |
-| `updatedAt` | `DateTime` | auto-update | Record last updated |
+| `evidenceNumber` | `String` | UNIQUE, NOT NULL | Tag number (e.g., `EV-2026-0812-01`) |
+| `title` | `String` | NOT NULL | Short evidence title |
+| `description` | `String` | NOT NULL | Detailed description |
+| `type` | `EvidenceType` | NOT NULL | Evidence category |
+| `status` | `EvidenceStatus` | default `COLLECTED` | Current custody/lab status |
+| `caseId` | `String` | FK → `cases.id`, NOT NULL | Associated case |
+| `collectedById` | `String` | FK → `users.id`, NOT NULL | Collecting officer |
+| `currentCustodianId` | `String` | FK → `users.id`, nullable | Current custodian |
+| `collectionDate` | `DateTime` | NOT NULL | Collection timestamp |
+| `collectionLocation` | `String` | nullable | Where item was collected |
+| `storageLocation` | `String` | nullable | Vault / locker / lab location |
+| `sha256Hash` | `String` | nullable | SHA-256 hash of digital artifact or metadata |
+| `storagePath` | `String` | nullable | Encrypted artifact path (if digital file attached) |
+| `iv` | `String` | nullable | AES-256-GCM IV (if encrypted file attached) |
+| `authTag` | `String` | nullable | AES-256-GCM auth tag (if encrypted file attached) |
+| `size` | `Int` | nullable | File size in bytes |
+| `mimeType` | `String` | nullable | File MIME type |
+| `blockchainTxHash` | `String` | nullable | Linked `LedgerBlock.blockHash` |
+| `notes` | `String` | nullable | Additional chain notes |
+| `createdAt` | `DateTime` | default `now()` | Record creation time |
+| `updatedAt` | `DateTime` | auto-update | Record last update time |
 
-**Relations**: belongs to `User` (collectedBy), belongs to `Case`
+**Indexes**: `caseId`, `status`, `type`, `collectedById`, `currentCustodianId`, `sha256Hash`
 
-### Chain of Custody (sub-model)
-Consider a separate `CustodyEntry` model:
+---
 
-| Column | Type | Description |
-|---|---|---|
-| `id` | `String` | UUID |
-| `evidenceId` | FK → Evidence | Which evidence item |
-| `fromUserId` | FK → User | Transferring officer |
-| `toUserId` | FK → User | Receiving officer |
-| `transferredAt` | `DateTime` | Timestamp of transfer |
-| `reason` | `String` | Why it was transferred |
-| `blockchainTxHash` | `String` | Blockchain anchor for this transfer |
+## EvidenceTransfer
+
+**Table**: `evidence_transfers`
+
+Append-only hash-chained custody transfers.
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `id` | `String` | PK, UUID | Unique identifier |
+| `evidenceId` | `String` | FK → `evidence.id`, NOT NULL | Transferred evidence |
+| `fromUserId` | `String` | FK → `users.id`, NOT NULL | Releasing user |
+| `toUserId` | `String` | FK → `users.id`, NOT NULL | Receiving user |
+| `fromLocation` | `String` | nullable | Origin location |
+| `toLocation` | `String` | nullable | Destination location |
+| `reason` | `String` | NOT NULL | Transfer justification |
+| `conditionNotes` | `String` | nullable | Seal/condition verification notes |
+| `prevHash` | `String` | nullable | `entryHash` of prior transfer (or genesis 64-zero hash) |
+| `entryHash` | `String` | NOT NULL | SHA-256 hash of transfer payload + `prevHash` |
+| `blockchainTxHash` | `String` | nullable | Linked `LedgerBlock.blockHash` |
+| `transferredAt` | `DateTime` | default `now()` | Transfer timestamp |
+
+**Indexes**: `[evidenceId, transferredAt]`, `fromUserId`, `toUserId`, `entryHash`
+
+---
+
+## EvidenceRelationship
+
+**Table**: `evidence_relationships`
+
+Graph edges visualized via React Flow.
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `id` | `String` | PK, UUID | Unique identifier |
+| `sourceType` | `RelationshipEntityType` | NOT NULL | `CASE`, `DOCUMENT`, `EVIDENCE`, or `USER` |
+| `sourceId` | `String` | NOT NULL | UUID of source entity |
+| `targetType` | `RelationshipEntityType` | NOT NULL | `CASE`, `DOCUMENT`, `EVIDENCE`, or `USER` |
+| `targetId` | `String` | NOT NULL | UUID of target entity |
+| `edgeType` | `RelationshipEdgeType` | NOT NULL | `COLLECTED_FOR`, `SUPPORTS`, `CONTRADICTS`, `DERIVED_FROM`, `CORROBORATES`, `REFERENCED_IN`, `LINKED_TO` |
+| `confidence` | `Float` | default `1.0` | Confidence score (`0.0`–`1.0`) |
+| `notes` | `String` | nullable | Relationship rationale |
+| `createdBy` | `RelationshipCreator` | default `USER` | `AI` or `USER` |
+| `createdByUserId` | `String` | FK → `users.id`, nullable | User who created/approved edge |
+| `createdAt` | `DateTime` | default `now()` | Creation timestamp |
+
+**Constraints & Indexes**: `@@unique([sourceType, sourceId, targetType, targetId, edgeType])`, `[sourceType, sourceId]`, `[targetType, targetId]`, `edgeType`
+
+---
+
+## DigitalSignature
+
+**Table**: `digital_signatures`
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `id` | `String` | PK, UUID | Unique identifier |
+| `entityType` | `SignatureEntityType` | NOT NULL | `DOCUMENT_VERSION`, `EVIDENCE`, `EVIDENCE_TRANSFER`, `CASE` |
+| `entityId` | `String` | NOT NULL | Target entity UUID |
+| `documentVersionId` | `String` | FK → `document_versions.id`, nullable | Optional typed relation when signing a `DocumentVersion` |
+| `signerId` | `String` | FK → `users.id`, NOT NULL | Signing user |
+| `payloadHash` | `String` | NOT NULL | SHA-256 hash of signed payload |
+| `signature` | `String` | NOT NULL | Cryptographic signature (hex/base64) |
+| `algorithm` | `String` | default `"Ed25519"` | Signing algorithm |
+| `signedAt` | `DateTime` | default `now()` | Signature timestamp |
+
+**Indexes**: `[entityType, entityId]`, `signerId`, `documentVersionId`
+
+---
+
+## LedgerBlock
+
+**Table**: `ledger_blocks`
+
+Append-only hash-linked ledger table behind `LedgerService` (`anchor()` / `verify()`). Stores only hashes and metadata — never raw file contents.
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `id` | `String` | PK, UUID | Unique identifier |
+| `blockIndex` | `Int` | UNIQUE, NOT NULL | Monotonic block height (`1`, `2`, ...) |
+| `entityType` | `LedgerEntityType` | NOT NULL | Anchored entity type |
+| `entityId` | `String` | NOT NULL | Anchored entity UUID |
+| `action` | `String` | NOT NULL | Anchored event name |
+| `payloadHash` | `String` | NOT NULL | SHA-256 digest of anchored entity/event |
+| `previousHash` | `String` | NOT NULL | `blockHash` of block `N-1` (64 zeros for genesis) |
+| `blockHash` | `String` | UNIQUE, NOT NULL | SHA-256 digest of block fields |
+| `metadata` | `Json` | nullable | Non-sensitive metadata |
+| `anchoredAt` | `DateTime` | default `now()` | Anchor timestamp |
+
+**Indexes**: `[entityType, entityId]`, `anchoredAt`
 
 ---
 
 ## AuditLog
 
-**Owner**: Shared — write to this from all modules  
 **Table**: `audit_logs`
+
+Append-only, hash-chained compliance log (`prevHash` → `entryHash`). Never update or delete rows.
 
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `id` | `String` | PK, UUID | Unique identifier |
+| `sequence` | `Int` | UNIQUE, autoincrement | Monotonic sequence order |
 | `action` | `String` | NOT NULL | Action name (e.g., `CASE_CREATED`, `EVIDENCE_TRANSFERRED`) |
-| `entityType` | `String` | NOT NULL | Entity type (`case`, `document`, `evidence`, `user`) |
-| `entityId` | `String` | NOT NULL | ID of the affected entity |
-| `userId` | `String` | FK → User, nullable | Who performed the action |
-| `caseId` | `String` | FK → Case, nullable | Related case (if applicable) |
-| `metadata` | `Json` | nullable | Additional context (diffs, old values, etc.) |
-| `ipAddress` | `String` | nullable | Request IP address |
-| `userAgent` | `String` | nullable | Browser/client user agent |
-| `createdAt` | `DateTime` | default: `now()` | When the event occurred |
+| `entityType` | `String` | NOT NULL | Entity category |
+| `entityId` | `String` | NOT NULL | Target entity ID |
+| `userId` | `String` | FK → `users.id`, nullable | Acting user |
+| `caseId` | `String` | FK → `cases.id`, nullable | Related case |
+| `metadata` | `Json` | nullable | Structured event context (never secrets) |
+| `ipAddress` | `String` | nullable | Client IP address |
+| `userAgent` | `String` | nullable | Client user-agent string |
+| `prevHash` | `String` | nullable | `entryHash` of previous entry |
+| `entryHash` | `String` | UNIQUE, NOT NULL | SHA-256 digest of entry + `prevHash` |
+| `createdAt` | `DateTime` | default `now()` | Event timestamp |
 
-> Note: AuditLog is **append-only**. Never update or delete audit log records.
+**Indexes**: `[entityType, entityId]`, `userId`, `caseId`, `action`, `createdAt`
+
+---
+
+## Alert
+
+**Table**: `alerts`
+
+Rule-based (and future AI) anomaly alerts.
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `id` | `String` | PK, UUID | Unique identifier |
+| `type` | `AlertType` | NOT NULL | `HASH_MISMATCH`, `CHAIN_BREAK`, `UNAUTHORIZED_ACCESS`, `CUSTODY_ANOMALY`, `LATE_TRANSFER`, `DUPLICATE_HASH`, `SYSTEM` |
+| `severity` | `AlertSeverity` | NOT NULL | `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` |
+| `status` | `AlertStatus` | default `OPEN` | `OPEN`, `ACKNOWLEDGED`, `INVESTIGATING`, `RESOLVED`, `DISMISSED` |
+| `entityRefs` | `Json` | NOT NULL | Array of `{ entityType, entityId }` references |
+| `message` | `String` | NOT NULL | Human-readable alert description |
+| `details` | `Json` | nullable | Structured anomaly diagnostics |
+| `resolvedById` | `String` | FK → `users.id`, nullable | User who resolved/dismissed alert |
+| `resolvedAt` | `DateTime` | nullable | Resolution timestamp |
+| `createdAt` | `DateTime` | default `now()` | Alert creation timestamp |
+| `updatedAt` | `DateTime` | auto-update | Last update timestamp |
+
+**Indexes**: `[status, severity]`, `type`, `createdAt`
 
 ---
 
 ## Enums Summary
 
-```prisma
-enum UserRole       { admin investigator prosecutor viewer }
-enum CaseStatus     { open active under_review closed archived }
-enum CasePriority   { low medium high urgent }
-enum DocumentType   { report warrant court_filing photo other }
-enum EvidenceType   { physical digital biological documentary testimonial }
-enum EvidenceStatus { active in_lab in_court returned destroyed }
-```
+- `UserRole`: `ADMIN`, `INVESTIGATING_OFFICER`, `POLICE_OFFICER`, `EVIDENCE_CUSTODIAN`, `FORENSIC_OFFICER`, `PROSECUTOR`, `COURT_OFFICER`, `AUDITOR`
+- `CaseStatus`: `OPEN`, `UNDER_INVESTIGATION`, `EVIDENCE_REVIEW`, `PROSECUTION_READY`, `IN_COURT`, `CLOSED`, `ARCHIVED`
+- `CasePriority`: `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`
+- `DocumentType`: `REPORT`, `WARRANT`, `AFFIDAVIT`, `FORENSIC_LAB`, `COURT_FILING`, `PHOTO`, `OTHER`
+- `EvidenceType`: `PHYSICAL`, `DIGITAL`, `BIOLOGICAL`, `DOCUMENTARY`, `TESTIMONIAL`, `WEAPON`, `CONTRABAND`
+- `EvidenceStatus`: `COLLECTED`, `SECURED`, `IN_LAB_ANALYSIS`, `IN_COURT`, `RETURNED`, `DISPOSED`
+- `RelationshipEntityType`: `CASE`, `DOCUMENT`, `EVIDENCE`, `USER`
+- `RelationshipEdgeType`: `COLLECTED_FOR`, `SUPPORTS`, `CONTRADICTS`, `DERIVED_FROM`, `CORROBORATES`, `REFERENCED_IN`, `LINKED_TO`
+- `RelationshipCreator`: `AI`, `USER`
+- `SignatureEntityType`: `DOCUMENT_VERSION`, `EVIDENCE`, `EVIDENCE_TRANSFER`, `CASE`
+- `LedgerEntityType`: `CASE`, `DOCUMENT_VERSION`, `EVIDENCE`, `EVIDENCE_TRANSFER`, `DIGITAL_SIGNATURE`, `AUDIT_LOG`
+- `AlertType`: `HASH_MISMATCH`, `CHAIN_BREAK`, `UNAUTHORIZED_ACCESS`, `CUSTODY_ANOMALY`, `LATE_TRANSFER`, `DUPLICATE_HASH`, `SYSTEM`
+- `AlertSeverity`: `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`
+- `AlertStatus`: `OPEN`, `ACKNOWLEDGED`, `INVESTIGATING`, `RESOLVED`, `DISMISSED`

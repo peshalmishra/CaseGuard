@@ -5,12 +5,14 @@
 # ── Base ──────────────────────────────────────────────────────────────────────
 FROM node:20-alpine AS base
 WORKDIR /app
+RUN apk add --no-cache openssl
 COPY package*.json ./
 RUN npm ci --omit=dev
 
 # ── Development (hot-reload via nodemon) ─────────────────────────────────────
 FROM node:20-alpine AS dev
 WORKDIR /app
+RUN apk add --no-cache openssl
 COPY package*.json ./
 # Install all deps including devDependencies
 RUN npm ci

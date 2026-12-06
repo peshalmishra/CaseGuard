@@ -1,12 +1,9 @@
-// This is your Prisma schema file.
-// Learn more about it in the docs: https://pris.ly/d/prisma-schema
-//
-// ⚠️  SKELETON SCHEMA — Only id + timestamps are implemented.
-//     Full field definitions are documented in /docs/schema.md
-//     Each developer should add their model's fields before running migrations.
+// Prisma Schema — CaseGuard Legal Evidence & Case Management System
+// Full field definitions and documentation: /docs/schema.md
 
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
 }
 
 datasource db {
@@ -14,82 +11,451 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// ─── Enums ────────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  ADMIN
+  INVESTIGATING_OFFICER
+  POLICE_OFFICER
+  EVIDENCE_CUSTODIAN
+  FORENSIC_OFFICER
+  PROSECUTOR
+  COURT_OFFICER
+  AUDITOR
+}
+
+enum CaseStatus {
+  OPEN
+  UNDER_INVESTIGATION
+  EVIDENCE_REVIEW
+  PROSECUTION_READY
+  IN_COURT
+  CLOSED
+  ARCHIVED
+}
+
+enum CasePriority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum DocumentType {
+  REPORT
+  WARRANT
+  AFFIDAVIT
+  FORENSIC_LAB
+  COURT_FILING
+  PHOTO
+  OTHER
+}
+
+enum EvidenceType {
+  PHYSICAL
+  DIGITAL
+  BIOLOGICAL
+  DOCUMENTARY
+  TESTIMONIAL
+  WEAPON
+  CONTRABAND
+}
+
+enum EvidenceStatus {
+  COLLECTED
+  SECURED
+  IN_LAB_ANALYSIS
+  IN_COURT
+  RETURNED
+  DISPOSED
+}
+
+enum RelationshipEntityType {
+  CASE
+  DOCUMENT
+  EVIDENCE
+  USER
+}
+
+enum RelationshipEdgeType {
+  COLLECTED_FOR
+  SUPPORTS
+  CONTRADICTS
+  DERIVED_FROM
+  CORROBORATES
+  REFERENCED_IN
+  LINKED_TO
+}
+
+enum RelationshipCreator {
+  AI
+  USER
+}
+
+enum SignatureEntityType {
+  DOCUMENT_VERSION
+  EVIDENCE
+  EVIDENCE_TRANSFER
+  CASE
+}
+
+enum LedgerEntityType {
+  CASE
+  DOCUMENT_VERSION
+  EVIDENCE
+  EVIDENCE_TRANSFER
+  DIGITAL_SIGNATURE
+  AUDIT_LOG
+}
+
+enum AlertType {
+  HASH_MISMATCH
+  CHAIN_BREAK
+  UNAUTHORIZED_ACCESS
+  CUSTODY_ANOMALY
+  LATE_TRANSFER
+  DUPLICATE_HASH
+  SYSTEM
+}
+
+enum AlertSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum AlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  INVESTIGATING
+  RESOLVED
+  DISMISSED
+}
+
 // ─── User ─────────────────────────────────────────────────────────────────────
-// Full schema: /docs/schema.md#user
-// TODO (Dev 1): Add name, email, passwordHash, role, badgeNumber, department, isActive
 model User {
-  id        String   @id @default(uuid())
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id                  String    @id @default(uuid())
+  email               String    @unique
+  passwordHash        String
+  name                String
+  role                UserRole
+  badgeNumber         String?   @unique
+  department          String?
+  isActive            Boolean   @default(true)
+  mfaEnabled          Boolean   @default(false)
+  mfaSecret           String?
+  publicKey           String?
+  encryptedPrivateKey String?
+  lastLoginAt         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 
-  // Relations (add when implementing)
-  cases     Case[]
-  auditLogs AuditLog[]
+  // Relations
+  createdCases         Case[]                 @relation("CaseCreator")
+  caseAssignments      CaseAssignment[]
+  uploadedDocuments    Document[]             @relation("DocumentUploader")
+  documentVersions     DocumentVersion[]      @relation("DocumentVersionAuthor")
+  collectedEvidence    Evidence[]             @relation("EvidenceCollector")
+  custodianEvidence    Evidence[]             @relation("EvidenceCustodian")
+  transfersFrom        EvidenceTransfer[]     @relation("TransferFromUser")
+  transfersTo          EvidenceTransfer[]     @relation("TransferToUser")
+  createdRelationships EvidenceRelationship[] @relation("RelationshipAuthor")
+  signatures           DigitalSignature[]
+  auditLogs            AuditLog[]
+  resolvedAlerts       Alert[]                @relation("AlertResolver")
 
+  @@index([role])
+  @@index([isActive])
   @@map("users")
 }
 
 // ─── Case ─────────────────────────────────────────────────────────────────────
-// Full schema: /docs/schema.md#case
-// TODO (Dev 2): Add caseNumber, title, description, status, priority, assignedUserId, etc.
 model Case {
-  id        String   @id @default(uuid())
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id           String       @id @default(uuid())
+  caseNumber   String       @unique
+  title        String
+  crimeType    String
+  description  String?
+  status       CaseStatus   @default(OPEN)
+  priority     CasePriority @default(MEDIUM)
+  incidentDate DateTime?
+  location     String?
+  tags         String[]     @default([])
+  createdById  String
+  closedAt     DateTime?
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
 
-  // Relations (add when implementing)
-  assignedTo   User?      @relation(fields: [userId], references: [id])
-  userId       String?
-  documents    Document[]
-  evidence     Evidence[]
-  auditLogs    AuditLog[]
+  // Relations
+  createdBy   User             @relation("CaseCreator", fields: [createdById], references: [id])
+  assignments CaseAssignment[]
+  documents   Document[]
+  evidence    Evidence[]
+  auditLogs   AuditLog[]
 
+  @@index([status])
+  @@index([priority])
+  @@index([crimeType])
+  @@index([createdById])
+  @@index([createdAt])
   @@map("cases")
 }
 
+// ─── CaseAssignment ───────────────────────────────────────────────────────────
+model CaseAssignment {
+  id         String    @id @default(uuid())
+  caseId     String
+  userId     String
+  roleOnCase String
+  assignedAt DateTime  @default(now())
+  removedAt  DateTime?
+
+  // Relations
+  case Case @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([caseId, userId])
+  @@index([caseId])
+  @@index([userId])
+  @@map("case_assignments")
+}
+
 // ─── Document ─────────────────────────────────────────────────────────────────
-// Full schema: /docs/schema.md#document
-// TODO (Dev 3): Add title, fileUrl, fileType, fileSizeBytes, uploadedById, caseId, etc.
 model Document {
-  id        String   @id @default(uuid())
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id             String       @id @default(uuid())
+  title          String
+  description    String?
+  summary        String?
+  documentType   DocumentType @default(OTHER)
+  caseId         String
+  uploadedById   String
+  currentVersion Int          @default(1)
+  isConfidential Boolean      @default(false)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
 
-  // Relations (add when implementing)
-  case      Case?    @relation(fields: [caseId], references: [id])
-  caseId    String?
+  // Relations
+  case       Case              @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  uploadedBy User              @relation("DocumentUploader", fields: [uploadedById], references: [id])
+  versions   DocumentVersion[]
 
+  @@index([caseId])
+  @@index([uploadedById])
+  @@index([documentType])
+  @@index([createdAt])
   @@map("documents")
 }
 
+// ─── DocumentVersion ──────────────────────────────────────────────────────────
+model DocumentVersion {
+  id               String   @id @default(uuid())
+  documentId       String
+  versionNumber    Int
+  sha256           String
+  previousHash     String?
+  authorId         String
+  reason           String?
+  storagePath      String
+  iv               String
+  authTag          String
+  size             Int
+  mimeType         String
+  originalFilename String?
+  blockchainTxHash String?
+  createdAt        DateTime @default(now())
+
+  // Relations
+  document   Document           @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  author     User               @relation("DocumentVersionAuthor", fields: [authorId], references: [id])
+  signatures DigitalSignature[]
+
+  @@unique([documentId, versionNumber])
+  @@index([sha256])
+  @@index([authorId])
+  @@index([createdAt])
+  @@map("document_versions")
+}
+
 // ─── Evidence ─────────────────────────────────────────────────────────────────
-// Full schema: /docs/schema.md#evidence
-// TODO (Dev 4): Add evidenceNumber, description, type, location, collectedById,
-//               sha256Hash, blockchainTxHash, chainOfCustody, caseId, etc.
 model Evidence {
-  id        String   @id @default(uuid())
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id                 String         @id @default(uuid())
+  evidenceNumber     String         @unique
+  title              String
+  description        String
+  type               EvidenceType
+  status             EvidenceStatus @default(COLLECTED)
+  caseId             String
+  collectedById      String
+  currentCustodianId String?
+  collectionDate     DateTime
+  collectionLocation String?
+  storageLocation    String?
+  sha256Hash         String?
+  storagePath        String?
+  iv                 String?
+  authTag            String?
+  size               Int?
+  mimeType           String?
+  blockchainTxHash   String?
+  notes              String?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
 
-  // Relations (add when implementing)
-  case      Case?    @relation(fields: [caseId], references: [id])
-  caseId    String?
+  // Relations
+  case             Case               @relation(fields: [caseId], references: [id], onDelete: Cascade)
+  collectedBy      User               @relation("EvidenceCollector", fields: [collectedById], references: [id])
+  currentCustodian User?              @relation("EvidenceCustodian", fields: [currentCustodianId], references: [id])
+  transfers        EvidenceTransfer[]
 
+  @@index([caseId])
+  @@index([status])
+  @@index([type])
+  @@index([collectedById])
+  @@index([currentCustodianId])
+  @@index([sha256Hash])
   @@map("evidence")
 }
 
+// ─── EvidenceTransfer ─────────────────────────────────────────────────────────
+model EvidenceTransfer {
+  id               String   @id @default(uuid())
+  evidenceId       String
+  fromUserId       String
+  toUserId         String
+  fromLocation     String?
+  toLocation       String?
+  reason           String
+  conditionNotes   String?
+  prevHash         String?
+  entryHash        String
+  blockchainTxHash String?
+  transferredAt    DateTime @default(now())
+
+  // Relations
+  evidence Evidence @relation(fields: [evidenceId], references: [id], onDelete: Cascade)
+  fromUser User     @relation("TransferFromUser", fields: [fromUserId], references: [id])
+  toUser   User     @relation("TransferToUser", fields: [toUserId], references: [id])
+
+  @@index([evidenceId, transferredAt])
+  @@index([fromUserId])
+  @@index([toUserId])
+  @@index([entryHash])
+  @@map("evidence_transfers")
+}
+
+// ─── EvidenceRelationship ─────────────────────────────────────────────────────
+model EvidenceRelationship {
+  id              String                 @id @default(uuid())
+  sourceType      RelationshipEntityType
+  sourceId        String
+  targetType      RelationshipEntityType
+  targetId        String
+  edgeType        RelationshipEdgeType
+  confidence      Float                  @default(1.0)
+  notes           String?
+  createdBy       RelationshipCreator    @default(USER)
+  createdByUserId String?
+  createdAt       DateTime               @default(now())
+
+  // Relations
+  createdByUser User? @relation("RelationshipAuthor", fields: [createdByUserId], references: [id])
+
+  @@unique([sourceType, sourceId, targetType, targetId, edgeType])
+  @@index([sourceType, sourceId])
+  @@index([targetType, targetId])
+  @@index([edgeType])
+  @@map("evidence_relationships")
+}
+
+// ─── DigitalSignature ─────────────────────────────────────────────────────────
+model DigitalSignature {
+  id                String              @id @default(uuid())
+  entityType        SignatureEntityType
+  entityId          String
+  documentVersionId String?
+  signerId          String
+  payloadHash       String
+  signature         String
+  algorithm         String              @default("Ed25519")
+  signedAt          DateTime            @default(now())
+
+  // Relations
+  signer          User             @relation(fields: [signerId], references: [id])
+  documentVersion DocumentVersion? @relation(fields: [documentVersionId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([signerId])
+  @@index([documentVersionId])
+  @@map("digital_signatures")
+}
+
+// ─── LedgerBlock ──────────────────────────────────────────────────────────────
+model LedgerBlock {
+  id           String           @id @default(uuid())
+  blockIndex   Int              @unique
+  entityType   LedgerEntityType
+  entityId     String
+  action       String
+  payloadHash  String
+  previousHash String
+  blockHash    String           @unique
+  metadata     Json?
+  anchoredAt   DateTime         @default(now())
+
+  @@index([entityType, entityId])
+  @@index([anchoredAt])
+  @@map("ledger_blocks")
+}
+
 // ─── AuditLog ─────────────────────────────────────────────────────────────────
-// Full schema: /docs/schema.md#auditlog
-// TODO: Add action, entityType, entityId, userId, metadata, ipAddress, userAgent
+// Append-only hash-chained compliance log
 model AuditLog {
-  id        String   @id @default(uuid())
-  createdAt DateTime @default(now())
+  id         String   @id @default(uuid())
+  sequence   Int      @unique @default(autoincrement())
+  action     String
+  entityType String
+  entityId   String
+  userId     String?
+  caseId     String?
+  metadata   Json?
+  ipAddress  String?
+  userAgent  String?
+  prevHash   String?
+  entryHash  String   @unique
+  createdAt  DateTime @default(now())
 
-  // Relations (add when implementing)
-  user      User?    @relation(fields: [userId], references: [id])
-  userId    String?
-  case      Case?    @relation(fields: [caseId], references: [id])
-  caseId    String?
+  // Relations
+  user User? @relation(fields: [userId], references: [id])
+  case Case? @relation(fields: [caseId], references: [id])
 
+  @@index([entityType, entityId])
+  @@index([userId])
+  @@index([caseId])
+  @@index([action])
+  @@index([createdAt])
   @@map("audit_logs")
+}
+
+// ─── Alert ────────────────────────────────────────────────────────────────────
+model Alert {
+  id           String        @id @default(uuid())
+  type         AlertType
+  severity     AlertSeverity
+  status       AlertStatus   @default(OPEN)
+  entityRefs   Json
+  message      String
+  details      Json?
+  resolvedById String?
+  resolvedAt   DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  // Relations
+  resolvedBy User? @relation("AlertResolver", fields: [resolvedById], references: [id])
+
+  @@index([status, severity])
+  @@index([type])
+  @@index([createdAt])
+  @@map("alerts")
 }
