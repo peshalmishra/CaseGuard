@@ -3,6 +3,7 @@ import AppLayout from "./layouts/AppLayout";
 import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import Cases from "./pages/Cases";
+import CaseDetail from "./pages/CaseDetail";
 import Documents from "./pages/Documents";
 import Evidence from "./pages/Evidence";
 import Search from "./pages/Search";
@@ -55,6 +56,14 @@ function App() {
           element={
             <ProtectedRoute permission="case:view">
               <Cases />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="cases/:id"
+          element={
+            <ProtectedRoute permission="case:view">
+              <CaseDetail />
             </ProtectedRoute>
           }
         />

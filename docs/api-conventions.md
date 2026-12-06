@@ -169,3 +169,18 @@ router.get("/:id", authenticate, async (req, res, next) => {
 | `order` | `asc` \| `desc` | Sort direction (default: `desc`) |
 | `q` | string | Search query |
 | `status` | string | Filter by status enum value |
+
+---
+
+## Case Management & Dashboard Endpoints
+
+- `GET /api/cases` — Paginated, filterable (`status`, `priority`, `crimeType`, `q`) case list scoped to accessible cases (`ADMIN`/`AUDITOR` see all; other roles see created/assigned cases).
+- `POST /api/cases` — Register a new case (`OPEN`), auto-assign creator, and record `CASE_CREATED` audit log.
+- `GET /api/cases/:id` — Full case detail (documents, evidence, participants, `allowedTransitions`). Requires `CaseAssignment` (or creator / `ADMIN` / `AUDITOR`).
+- `PUT /api/cases/:id` — Update case metadata (requires `case:modify` + assignment).
+- `PATCH /api/cases/:id/status` — Transition case status (`OPEN` → `UNDER_INVESTIGATION` → `EVIDENCE_REVIEW` → `PROSECUTION_READY` → `IN_COURT` → `CLOSED` → `ARCHIVED`); invalid transitions return `422`.
+- `DELETE /api/cases/:id` — Archive case (`ADMIN` / `INVESTIGATING_OFFICER` only).
+- `GET /api/cases/:id/participants` — List active case participants.
+- `POST /api/cases/:id/assignments` / `DELETE /api/cases/:id/assignments/:userId` — Assign/unassign participants (`case:assign`).
+- `GET /api/cases/:id/timeline` — Chronological timeline derived from `AuditLog`, `DocumentVersion`, `Evidence`, and `EvidenceTransfer`.
+- `GET /api/dashboard/stats` — Live counts (`activeCases`, `documents`, `evidence`, `auditEvents24h`) and recent audit activity.

@@ -17,7 +17,9 @@ export default function Navbar() {
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
 
-  const pageTitle = PAGE_TITLES[location.pathname] || "CaseGuard";
+  const pageTitle = location.pathname.startsWith("/cases/")
+    ? "Case Details"
+    : PAGE_TITLES[location.pathname] || "CaseGuard";
 
   const handleLogout = async () => {
     setMenuOpen(false);
