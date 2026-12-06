@@ -58,6 +58,11 @@ const newVersionBodySchema = z.object({
   reason: z.string().trim().min(3, "Revision reason must be at least 3 characters.").max(500),
 });
 
+const shareDocSchema = z.object({
+  recipientEmail: z.string().trim().email("Valid recipient email is required."),
+  purpose: z.string().trim().min(2, "Sharing purpose is required.").max(300),
+});
+
 const verifyBodySchema = z
   .object({
     versionNumber: z.coerce.number().int().min(1).optional(),
@@ -178,6 +183,17 @@ function createDocumentsRouter({
       if (!allowed) {
         return res.fail("You do not have access to this document's case.", 403);
       }
+
+      await recordAuditLog(db, {
+        action: "DOCUMENT_VIEWED",
+        entityType: "DOCUMENT",
+        entityId: doc.id,
+        userId: req.user.id,
+        caseId: doc.caseId,
+        metadata: { title: doc.title },
+        ipAddress: req.ip || null,
+        userAgent: req.headers["user-agent"] || null,
+      });
 
       return res.success({ document: sanitizeDocument(doc) });
     } catch (err) {
@@ -302,6 +318,16 @@ function createDocumentsRouter({
         include: { author: { select: SAFE_ACTOR_SELECT } },
       });
 
+      await recordAuditLog(db, {
+        action: "DOCUMENT_VERSIONS_VIEWED",
+        entityType: "DOCUMENT",
+        entityId: existing.id,
+        userId: req.user.id,
+        caseId: existing.caseId,
+        ipAddress: req.ip || null,
+        userAgent: req.headers["user-agent"] || null,
+      });
+
       return res.success({
         documentId: existing.id,
         title: existing.title,
@@ -419,6 +445,47 @@ function createDocumentsRouter({
       });
 
       return res.success(verification);
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  // ── POST /api/documents/:id/share ───────────────────────────────────────────
+  router.post("/:id/share", requirePermission("document:share"), async (req, res, next) => {
+    try {
+      const idCheck = uuidParamSchema.safeParse(req.params.id);
+      if (!idCheck.success) return res.fail(formatZodError(idCheck.error), 400);
+
+      const parsed = shareDocSchema.safeParse(req.body);
+      if (!parsed.success) return res.fail(formatZodError(parsed.error), 400);
+
+      const doc = await db.document.findUnique({ where: { id: req.params.id } });
+      if (!doc) return res.fail("Document not found.", 404);
+
+      const allowed = await assertCaseAccessForDocument(db, req.user, doc.caseId);
+      if (!allowed) {
+        return res.fail("You do not have access to this document's case.", 403);
+      }
+
+      await recordAuditLog(db, {
+        action: "DOCUMENT_SHARED",
+        entityType: "DOCUMENT",
+        entityId: doc.id,
+        userId: req.user.id,
+        caseId: doc.caseId,
+        metadata: {
+          recipientEmail: parsed.data.recipientEmail,
+          purpose: parsed.data.purpose,
+        },
+        ipAddress: req.ip || null,
+        userAgent: req.headers["user-agent"] || null,
+      });
+
+      return res.success({
+        shared: true,
+        documentId: doc.id,
+        recipientEmail: parsed.data.recipientEmail,
+      });
     } catch (err) {
       return next(err);
     }

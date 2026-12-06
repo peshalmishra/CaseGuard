@@ -196,3 +196,11 @@ router.get("/:id", authenticate, async (req, res, next) => {
 - `GET /api/documents/:id/versions` — List immutable version history.
 - `GET /api/documents/:id/download` — Decrypt stored file (verifies integrity before streaming; optional `?version=N`).
 - `POST /api/documents/:id/verify` — Re-hashes stored decrypted file(s) and verifies version hash chain, returning `MATCH` or `MISMATCH` with details.
+- `POST /api/documents/:id/share` — Records an audited document sharing event (`document:share`).
+
+---
+
+## Hash-Chained Audit Log Endpoints (Auditor / Admin Only)
+
+- `GET /api/audit` — Filtered (`action`, `entityType`, `entityId`, `userId`, `caseId`, `from`, `to`, `q`) and paginated audit trail ordered newest-first.
+- `GET /api/audit/verify-chain` — Walks the entire `audit_logs` hash chain from genesis to latest and reports `{ valid, totalEntries, verifiedCount, brokenAtIndex, brokenEntryId, brokenSequence, reason }`.

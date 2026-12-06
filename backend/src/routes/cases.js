@@ -399,6 +399,17 @@ function createCasesRouter({
         return res.fail("Case not found.", 404);
       }
 
+      await recordAuditLog(db, {
+        action: "CASE_VIEWED",
+        entityType: "CASE",
+        entityId: found.id,
+        userId: req.user.id,
+        caseId: found.id,
+        metadata: { caseNumber: found.caseNumber },
+        ipAddress: req.ip || null,
+        userAgent: req.headers["user-agent"] || null,
+      });
+
       return res.success({
         case: {
           ...found,

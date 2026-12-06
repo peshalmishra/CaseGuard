@@ -7,14 +7,18 @@ import CaseDetail from "./pages/CaseDetail";
 import Documents from "./pages/Documents";
 import Evidence from "./pages/Evidence";
 import Search from "./pages/Search";
+import Audit from "./pages/Audit";
 import { useAuth } from "./context/AuthContext";
 
-function ProtectedRoute({ permission, children }) {
-  const { isAuthenticated, can } = useAuth();
+function ProtectedRoute({ permission, roles, children }) {
+  const { isAuthenticated, can, hasRole } = useAuth();
   if (!isAuthenticated) {
     return <Navigate to="/login" replace />;
   }
   if (permission && !can(permission)) {
+    return <Navigate to="/dashboard" replace />;
+  }
+  if (roles && !hasRole(...roles)) {
     return <Navigate to="/dashboard" replace />;
   }
   return children;
@@ -88,6 +92,14 @@ function App() {
           element={
             <ProtectedRoute permission="case:view">
               <Search />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="audit"
+          element={
+            <ProtectedRoute roles={["AUDITOR", "ADMIN"]}>
+              <Audit />
             </ProtectedRoute>
           }
         />

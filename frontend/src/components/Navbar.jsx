@@ -9,6 +9,7 @@ const PAGE_TITLES = {
   "/documents": "Documents",
   "/evidence":  "Evidence",
   "/search":    "Search",
+  "/audit":     "Audit Log",
 };
 
 export default function Navbar() {

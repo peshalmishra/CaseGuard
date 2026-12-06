@@ -1,8 +1,8 @@
 /**
- * utils/audit.js — Append-only hash-chained AuditLog helper
+ * utils/audit.js — Compatibility wrapper delegating to AuditService
  */
 
-const { GENESIS_HASH, computeAuditEntryHash } = require("./hash");
+const { AuditService } = require("../services/auditService");
 
 /**
  * Append a hash-chained AuditLog row inside an existing Prisma transaction
@@ -13,47 +13,24 @@ const { GENESIS_HASH, computeAuditEntryHash } = require("./hash");
  * @returns {Promise<object>}
  */
 async function recordAuditLog(db, entry) {
-  const write = async (tx) => {
-    const latest = await tx.auditLog.findFirst({
-      orderBy: { sequence: "desc" },
-      select: { entryHash: true },
-    });
+  const isRootClient = typeof db?.$transaction === "function";
+  const options = isRootClient
+    ? { db, createdAt: entry.createdAt }
+    : { tx: db, createdAt: entry.createdAt };
 
-    const prevHash = latest?.entryHash || GENESIS_HASH;
-    const createdAt = entry.createdAt ? new Date(entry.createdAt) : new Date();
-
-    const entryHash = computeAuditEntryHash({
-      action: entry.action,
-      entityType: entry.entityType,
-      entityId: entry.entityId,
-      userId: entry.userId || null,
+  return AuditService.log(
+    entry.action,
+    entry.userId ? { id: entry.userId } : null,
+    {
+      type: entry.entityType,
+      id: entry.entityId,
       caseId: entry.caseId || null,
-      metadata: entry.metadata || null,
-      prevHash,
-      createdAt,
-    });
-
-    return tx.auditLog.create({
-      data: {
-        action: entry.action,
-        entityType: entry.entityType,
-        entityId: entry.entityId,
-        userId: entry.userId || null,
-        caseId: entry.caseId || null,
-        metadata: entry.metadata || undefined,
-        ipAddress: entry.ipAddress || null,
-        userAgent: entry.userAgent || null,
-        prevHash,
-        entryHash,
-        createdAt,
-      },
-    });
-  };
-
-  if (typeof db.$transaction === "function") {
-    return db.$transaction(write);
-  }
-  return write(db);
+    },
+    entry.metadata || null,
+    entry.ipAddress || null,
+    entry.userAgent || null,
+    options
+  );
 }
 
 module.exports = { recordAuditLog };

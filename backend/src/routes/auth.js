@@ -21,11 +21,12 @@ const { getPermissionsForRole } = require("../config/permissions");
 const {
   authenticate,
   createAuthenticate,
+  requireRole,
   sanitizeUser,
   signAccessToken,
 } = require("../middleware/auth");
 const { sha256 } = require("../utils/hash");
-const { recordAuditLog } = require("../utils/audit");
+const { AuditService } = require("../services/auditService");
 
 const loginSchema = z.object({
   email: z.string().trim().email("Valid email address is required."),
@@ -88,44 +89,77 @@ function createAuthRouter({ db = prisma, rateLimiter = createLoginRateLimiter() 
       });
 
       if (!user) {
-        await db.loginHistory.create({
-          data: {
-            userId: null,
-            email,
-            success: false,
-            failureReason: "USER_NOT_FOUND",
+        await db.$transaction(async (tx) => {
+          await tx.loginHistory.create({
+            data: {
+              userId: null,
+              email,
+              success: false,
+              failureReason: "USER_NOT_FOUND",
+              ipAddress,
+              userAgent,
+            },
+          });
+          await AuditService.log(
+            "USER_LOGIN_FAILED",
+            null,
+            { type: "USER", id: email },
+            { email, reason: "USER_NOT_FOUND" },
             ipAddress,
             userAgent,
-          },
+            { tx }
+          );
         });
         return res.fail("Invalid email or password.", 401);
       }
 
       if (!user.isActive) {
-        await db.loginHistory.create({
-          data: {
-            userId: user.id,
-            email,
-            success: false,
-            failureReason: "ACCOUNT_DISABLED",
+        await db.$transaction(async (tx) => {
+          await tx.loginHistory.create({
+            data: {
+              userId: user.id,
+              email,
+              success: false,
+              failureReason: "ACCOUNT_DISABLED",
+              ipAddress,
+              userAgent,
+            },
+          });
+          await AuditService.log(
+            "USER_LOGIN_FAILED",
+            user,
+            { type: "USER", id: user.id },
+            { email, reason: "ACCOUNT_DISABLED" },
             ipAddress,
             userAgent,
-          },
+            { tx }
+          );
         });
         return res.fail("Account is disabled. Contact an administrator.", 403);
       }
 
       const now = new Date();
       if (user.lockedUntil && new Date(user.lockedUntil) > now) {
-        await db.loginHistory.create({
-          data: {
-            userId: user.id,
-            email,
-            success: false,
-            failureReason: "ACCOUNT_LOCKED",
+        await db.$transaction(async (tx) => {
+          await tx.loginHistory.create({
+            data: {
+              userId: user.id,
+              email,
+              success: false,
+              failureReason: "ACCOUNT_LOCKED",
+              ipAddress,
+              userAgent,
+            },
+          });
+          await AuditService.log(
+            "USER_LOGIN_FAILED",
+            user,
+            { type: "USER", id: user.id },
+            { email, reason: "ACCOUNT_LOCKED" },
             ipAddress,
             userAgent,
-          },
+            { tx }
+          );
         });
         return res.fail(
           "Account is temporarily locked due to too many failed login attempts. Try again later.",
@@ -167,15 +201,25 @@ function createAuthRouter({ db = prisma, rateLimiter = createLoginRateLimiter() 
           });
 
           if (shouldLock) {
-            await recordAuditLog(tx, {
-              action: "USER_LOCKED",
-              entityType: "USER",
-              entityId: user.id,
-              userId: user.id,
-              metadata: { failedAttempts: nextFailed, lockedUntil: lockedUntil.toISOString() },
+            await AuditService.log(
+              "USER_LOCKED",
+              user,
+              { type: "USER", id: user.id },
+              { failedAttempts: nextFailed, lockedUntil: lockedUntil.toISOString() },
               ipAddress,
               userAgent,
-            });
+              { tx }
+            );
+          } else {
+            await AuditService.log(
+              "USER_LOGIN_FAILED",
+              user,
+              { type: "USER", id: user.id },
+              { email, failedAttempts: nextFailed, reason: "INVALID_CREDENTIALS" },
+              ipAddress,
+              userAgent,
+              { tx }
+            );
           }
         });
 
@@ -225,15 +269,15 @@ function createAuthRouter({ db = prisma, rateLimiter = createLoginRateLimiter() 
           },
         });
 
-        await recordAuditLog(tx, {
-          action: "USER_LOGIN",
-          entityType: "USER",
-          entityId: user.id,
-          userId: user.id,
-          metadata: { role: user.role },
+        await AuditService.log(
+          "USER_LOGIN",
+          user,
+          { type: "USER", id: user.id },
+          { role: user.role },
           ipAddress,
           userAgent,
-        });
+          { tx }
+        );
 
         return { updatedUser: updated, session: createdSession };
       });
@@ -349,14 +393,15 @@ function createAuthRouter({ db = prisma, rateLimiter = createLoginRateLimiter() 
           });
         }
 
-        await recordAuditLog(tx, {
-          action: "USER_LOGOUT",
-          entityType: "USER",
-          entityId: req.user.id,
-          userId: req.user.id,
+        await AuditService.log(
+          "USER_LOGOUT",
+          req.user,
+          { type: "USER", id: req.user.id },
+          null,
           ipAddress,
           userAgent,
-        });
+          { tx }
+        );
       });
 
       return res.success({ message: "Signed out successfully." });
@@ -390,6 +435,62 @@ function createAuthRouter({ db = prisma, rateLimiter = createLoginRateLimiter() 
       return next(err);
     }
   });
+
+  // ── PATCH /api/auth/users/:id/role ──────────────────────────────────────────
+  const roleChangeSchema = z.object({
+    role: z.enum([
+      "ADMIN",
+      "INVESTIGATING_OFFICER",
+      "POLICE_OFFICER",
+      "EVIDENCE_CUSTODIAN",
+      "FORENSIC_OFFICER",
+      "PROSECUTOR",
+      "COURT_OFFICER",
+      "AUDITOR",
+    ]),
+  });
+
+  router.patch(
+    "/users/:id/role",
+    authMiddleware,
+    requireRole("ADMIN"),
+    async (req, res, next) => {
+      try {
+        const parsed = roleChangeSchema.safeParse(req.body);
+        if (!parsed.success) return res.fail(formatZodError(parsed.error), 400);
+
+        const existing = await db.user.findUnique({ where: { id: req.params.id } });
+        if (!existing) return res.fail("User not found.", 404);
+
+        const updated = await db.$transaction(async (tx) => {
+          const user = await tx.user.update({
+            where: { id: existing.id },
+            data: { role: parsed.data.role },
+          });
+
+          await AuditService.log(
+            "PERMISSION_CHANGED",
+            req.user,
+            { type: "USER", id: existing.id },
+            {
+              targetUserId: existing.id,
+              previousRole: existing.role,
+              newRole: parsed.data.role,
+            },
+            getClientIp(req),
+            req.headers["user-agent"] || null,
+            { tx }
+          );
+
+          return user;
+        });
+
+        return res.success({ user: sanitizeUser(updated) });
+      } catch (err) {
+        return next(err);
+      }
+    }
+  );
 
   return router;
 }
