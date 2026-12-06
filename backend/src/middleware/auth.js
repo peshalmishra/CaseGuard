@@ -23,8 +23,8 @@ const env = require("../config/env");
 // Fake user attached to all "authenticated" requests during development
 const STUB_USER = {
   id: "stub-user-001",
-  name: "Alex Johnson",
-  email: "alex.johnson@precinct7.gov",
+  name: "Roshani Kumari",
+  email: "roshni1985upl@gmail.com",
   role: "investigator", // roles: admin | investigator | prosecutor | viewer
   badgeNumber: "P7-0042",
 };

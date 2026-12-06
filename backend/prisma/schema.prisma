@@ -14,6 +14,22 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum EvidenceType {
+  physical
+  digital
+  biological
+  documentary
+  testimonial
+}
+
+enum EvidenceStatus {
+  active
+  in_lab
+  in_court
+  returned
+  destroyed
+}
+
 // ─── User ─────────────────────────────────────────────────────────────────────
 // Full schema: /docs/schema.md#user
 // TODO (Dev 1): Add name, email, passwordHash, role, badgeNumber, department, isActive
@@ -25,6 +41,10 @@ model User {
   // Relations (add when implementing)
   cases     Case[]
   auditLogs AuditLog[]
+
+  evidenceCollected    Evidence[]     @relation("EvidenceCollectedBy")
+  custodyTransfersFrom CustodyEntry[] @relation("CustodyFrom")
+  custodyTransfersTo   CustodyEntry[] @relation("CustodyTo")
 
   @@map("users")
 }
@@ -38,11 +58,11 @@ model Case {
   updatedAt DateTime @updatedAt
 
   // Relations (add when implementing)
-  assignedTo   User?      @relation(fields: [userId], references: [id])
-  userId       String?
-  documents    Document[]
-  evidence     Evidence[]
-  auditLogs    AuditLog[]
+  assignedTo User?      @relation(fields: [userId], references: [id])
+  userId     String?
+  documents  Document[]
+  evidence   Evidence[]
+  auditLogs  AuditLog[]
 
   @@map("cases")
 }
@@ -56,8 +76,8 @@ model Document {
   updatedAt DateTime @updatedAt
 
   // Relations (add when implementing)
-  case      Case?    @relation(fields: [caseId], references: [id])
-  caseId    String?
+  case   Case?   @relation(fields: [caseId], references: [id])
+  caseId String?
 
   @@map("documents")
 }
@@ -66,16 +86,76 @@ model Document {
 // Full schema: /docs/schema.md#evidence
 // TODO (Dev 4): Add evidenceNumber, description, type, location, collectedById,
 //               sha256Hash, blockchainTxHash, chainOfCustody, caseId, etc.
+
 model Evidence {
-  id        String   @id @default(uuid())
+  id                 String         @id @default(uuid())
+  evidenceNumber     String         @unique
+  description        String
+  type               EvidenceType
+  collectionDate     DateTime
+  collectionLocation String?
+  currentLocation    String?
+  collectedById      String
+  caseId             String
+  sha256Hash         String?
+  blockchainTxHash   String?
+  status             EvidenceStatus @default(active)
+  notes              String?
+
+  originalFileName String?
+  storedFileName   String?
+  mimeType         String?
+  fileSizeBytes    Int?
+  storagePath      String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  // Relations (add when implementing)
-  case      Case?    @relation(fields: [caseId], references: [id])
-  caseId    String?
+  case             Case              @relation(fields: [caseId], references: [id])
+  collectedBy      User              @relation("EvidenceCollectedBy", fields: [collectedById], references: [id])
+  custodyEntries   CustodyEntry[]
+  blockchainBlocks BlockchainBlock[]
 
+  @@index([caseId])
+  @@index([collectedById])
   @@map("evidence")
+}
+
+model CustodyEntry {
+  id               String   @id @default(uuid())
+  evidenceId       String
+  fromUserId       String
+  toUserId         String
+  transferredAt    DateTime @default(now())
+  reason           String
+  blockchainTxHash String?
+
+  evidence Evidence @relation(fields: [evidenceId], references: [id])
+  fromUser User     @relation("CustodyFrom", fields: [fromUserId], references: [id])
+  toUser   User     @relation("CustodyTo", fields: [toUserId], references: [id])
+
+  createdAt DateTime @default(now())
+
+  @@index([evidenceId])
+  @@map("custody_entries")
+}
+
+model BlockchainBlock {
+  id           String   @id @default(uuid())
+  evidenceId   String
+  blockNumber  Int
+  timestamp    DateTime @default(now())
+  payload      String
+  previousHash String
+  hash         String   @unique
+
+  evidence Evidence @relation(fields: [evidenceId], references: [id])
+
+  createdAt DateTime @default(now())
+
+  @@unique([evidenceId, blockNumber])
+  @@index([evidenceId])
+  @@map("blockchain_blocks")
 }
 
 // ─── AuditLog ─────────────────────────────────────────────────────────────────
@@ -86,10 +166,10 @@ model AuditLog {
   createdAt DateTime @default(now())
 
   // Relations (add when implementing)
-  user      User?    @relation(fields: [userId], references: [id])
-  userId    String?
-  case      Case?    @relation(fields: [caseId], references: [id])
-  caseId    String?
+  user   User?   @relation(fields: [userId], references: [id])
+  userId String?
+  case   Case?   @relation(fields: [caseId], references: [id])
+  caseId String?
 
   @@map("audit_logs")
 }
