@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 
 // Stat card component
@@ -43,7 +44,14 @@ function ActivityItem({ action, time, type }) {
 }
 
 export default function Dashboard() {
-  const { user } = useAuth();
+  const { user, can, roleLabel } = useAuth();
+
+  const quickActions = [
+    { label: "New Case", permission: "case:create", path: "/cases", style: "bg-navy-500 text-white hover:bg-navy-600" },
+    { label: "Upload Document", permission: "document:upload", path: "/documents", style: "bg-accent-500 text-white hover:bg-accent-600" },
+    { label: "Register Evidence", permission: "evidence:upload", path: "/evidence", style: "bg-charcoal-700 text-white hover:bg-charcoal-800" },
+    { label: "Verify Ledger", permission: "ledger:verify", path: "/search", style: "bg-emerald-600 text-white hover:bg-emerald-700" },
+  ].filter((a) => can(a.permission));
 
   const stats = [
     {
@@ -85,10 +93,20 @@ export default function Dashboard() {
             Good morning, {user?.name?.split(" ")[0]} 👋
           </h2>
           <p className="text-gray-500 text-sm mt-1">
-            Badge {user?.badgeNumber} · {user?.department}
+            {user?.badgeNumber ? `Badge ${user.badgeNumber} · ` : ""}{user?.department || "CaseGuard"} ·{" "}
+            <span className="font-medium text-navy-600">{roleLabel}</span>
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {quickActions.map((action) => (
+            <Link
+              key={action.label}
+              to={action.path}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${action.style}`}
+            >
+              {action.label}
+            </Link>
+          ))}
           <span className="badge-active">System Operational</span>
           <span className="text-xs text-gray-400">
             {new Date().toLocaleDateString("en-US", { weekday: "long", year: "numeric", month: "long", day: "numeric" })}
@@ -123,18 +141,18 @@ export default function Dashboard() {
           <h3 className="font-semibold text-gray-900 mb-4">Module Status</h3>
           <div className="space-y-3">
             {[
-              { name: "Auth",      dev: "Dev 1", status: "stub" },
-              { name: "Cases",     dev: "Dev 2", status: "stub" },
-              { name: "Documents", dev: "Dev 3", status: "stub" },
-              { name: "Evidence",  dev: "Dev 4", status: "stub" },
-              { name: "Search",    dev: "Dev 5", status: "stub" },
+              { name: "Auth",      dev: "Stage 2", status: "Active", badge: "bg-emerald-100 text-emerald-700" },
+              { name: "Cases",     dev: "Dev 2",   status: "Scaffold", badge: "bg-amber-100 text-amber-700" },
+              { name: "Documents", dev: "Dev 3",   status: "Scaffold", badge: "bg-amber-100 text-amber-700" },
+              { name: "Evidence",  dev: "Dev 4",   status: "Scaffold", badge: "bg-amber-100 text-amber-700" },
+              { name: "Search",    dev: "Dev 5",   status: "Active", badge: "bg-emerald-100 text-emerald-700" },
             ].map((m) => (
               <div key={m.name} className="flex items-center justify-between py-2 border-b border-gray-50 last:border-0">
                 <div>
                   <p className="text-sm font-medium text-gray-800">{m.name}</p>
                   <p className="text-xs text-gray-400">{m.dev}</p>
                 </div>
-                <span className="badge bg-amber-100 text-amber-700">Scaffold</span>
+                <span className={`badge ${m.badge}`}>{m.status}</span>
               </div>
             ))}
           </div>

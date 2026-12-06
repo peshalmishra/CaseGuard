@@ -1,67 +1,145 @@
 /**
- * AuthContext.jsx — Mocked Authentication Context
- *
- * ⚠️  THIS IS A DEVELOPMENT STUB — Provides a fake logged-in user so pages
- *     can be built without a real auth system in place.
- *
- * TODO (Dev 1 — Auth Module):
- *   1. Replace MOCK_USER with real API call to POST /api/auth/login
- *   2. Store JWT in httpOnly cookie or secure localStorage
- *   3. Add token refresh logic
- *   4. Implement real logout (clear token + redirect)
- *   5. Handle session expiry
+ * AuthContext.jsx — Real JWT Authentication & RBAC Context
  */
 
-import React, { createContext, useContext, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import api, {
+  clearTokens,
+  getAccessToken,
+  getRefreshToken,
+  setOnAuthExpired,
+  setTokens,
+} from "../api/client";
 
-// ── Fake User Object (matches backend STUB_USER shape) ────────────────────────
-const MOCK_USER = {
-  id: "stub-user-001",
-  name: "Alex Johnson",
-  email: "alex.johnson@precinct7.gov",
-  role: "investigator",
-  badgeNumber: "P7-0042",
-  department: "Homicide Division",
-  avatarInitials: "AJ",
-};
-
-// ── Context Definition ────────────────────────────────────────────────────────
 const AuthContext = createContext(null);
 
-/**
- * AuthProvider — wraps the app and provides auth state.
- * Currently hardcodes a logged-in user. Replace with real auth flow.
- */
-export function AuthProvider({ children }) {
-  const [user, setUser] = useState(MOCK_USER);   // null = logged out
-  const [isLoading, setIsLoading] = useState(false);
+export const ROLE_LABELS = {
+  ADMIN: "Administrator",
+  INVESTIGATING_OFFICER: "Investigating Officer",
+  POLICE_OFFICER: "Police Officer",
+  EVIDENCE_CUSTODIAN: "Evidence Custodian",
+  FORENSIC_OFFICER: "Forensic Officer",
+  PROSECUTOR: "Prosecutor",
+  COURT_OFFICER: "Court Officer",
+  AUDITOR: "Auditor",
+};
 
-  // TODO: Replace with real API call
+export function formatRoleLabel(role) {
+  if (!role) return "";
+  return ROLE_LABELS[role] || role.replace(/_/g, " ");
+}
+
+export function AuthProvider({ children }) {
+  const [user, setUser] = useState(null);
+  const [permissions, setPermissions] = useState([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isInitializing, setIsInitializing] = useState(true);
+
+  const resetAuthState = useCallback(() => {
+    clearTokens();
+    setUser(null);
+    setPermissions([]);
+  }, []);
+
+  useEffect(() => {
+    setOnAuthExpired(() => {
+      setUser(null);
+      setPermissions([]);
+    });
+
+    const hasStoredSession = Boolean(getAccessToken() || getRefreshToken());
+    if (!hasStoredSession) {
+      setIsInitializing(false);
+      return;
+    }
+
+    let cancelled = false;
+    api
+      .get("/auth/me")
+      .then((res) => {
+        if (cancelled) return;
+        const data = res.data?.data;
+        if (data?.user) {
+          setUser(data.user);
+          setPermissions(data.permissions || []);
+        } else {
+          resetAuthState();
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          resetAuthState();
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsInitializing(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [resetAuthState]);
+
   const login = async (email, password) => {
     setIsLoading(true);
     try {
-      // Stub: simulate login delay
-      await new Promise((r) => setTimeout(r, 600));
-      setUser(MOCK_USER);
-      return { success: true };
+      const res = await api.post("/auth/login", { email, password });
+      const data = res.data?.data;
+      if (!res.data?.success || !data?.accessToken || !data?.user) {
+        return { success: false, error: res.data?.error || "Login failed." };
+      }
+
+      setTokens(data.accessToken, data.refreshToken);
+      setUser(data.user);
+      setPermissions(data.permissions || []);
+      return { success: true, user: data.user };
     } catch (err) {
-      return { success: false, error: err.message };
+      const errorMsg =
+        err.response?.data?.error ||
+        err.message ||
+        "Login failed. Please verify your credentials.";
+      return { success: false, error: errorMsg };
     } finally {
       setIsLoading(false);
     }
   };
 
-  // TODO: Call DELETE /api/auth/logout, clear token
-  const logout = () => {
-    setUser(null);
+  const logout = async () => {
+    const refreshToken = getRefreshToken();
+    try {
+      if (getAccessToken()) {
+        await api.post("/auth/logout", refreshToken ? { refreshToken } : {});
+      }
+    } catch {
+      // Ignore network errors during logout; always clear client session
+    } finally {
+      resetAuthState();
+    }
   };
+
+  const can = useCallback(
+    (permission) => permissions.includes(permission),
+    [permissions]
+  );
+
+  const hasRole = useCallback(
+    (...roles) => Boolean(user && roles.includes(user.role)),
+    [user]
+  );
 
   const value = {
     user,
+    permissions,
     isAuthenticated: Boolean(user),
     isLoading,
+    isInitializing,
     login,
     logout,
+    can,
+    hasRole,
+    roleLabel: formatRoleLabel(user?.role),
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

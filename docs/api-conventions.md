@@ -93,11 +93,13 @@ res.fail(message, statusCode?)   // 400 by default
 | `404 Not Found` | Record not found |
 | `409 Conflict` | Duplicate unique field |
 | `422 Unprocessable Entity` | Business logic violation |
+| `423 Locked` | Account temporarily locked after repeated failed logins |
+| `429 Too Many Requests` | Rate limit exceeded |
 | `500 Internal Server Error` | Unexpected server error |
 
 ---
 
-## Authentication
+## Authentication & RBAC
 
 All protected routes require a `Bearer` token header:
 
@@ -105,12 +107,25 @@ All protected routes require a `Bearer` token header:
 Authorization: Bearer <jwt_token>
 ```
 
-Use the `authenticate` middleware:
-```js
-const { authenticate, authorize } = require("../middleware/auth");
+Auth endpoints:
+- `POST /api/auth/login` — Validate credentials (rate-limited, locks after 5 failures), return short-lived `accessToken`, `refreshToken`, `user`, and `permissions`.
+- `POST /api/auth/refresh` — Rotate `refreshToken` and issue a fresh `accessToken`.
+- `POST /api/auth/logout` — Revoke active session/refresh token and append `USER_LOGOUT` audit log.
+- `GET /api/auth/me` — Return safe authenticated user profile and permission matrix.
+- `GET /api/auth/login-history` — Return recent login attempts for current user (or all for `ADMIN`/`AUDITOR`).
 
-router.get("/", authenticate, handler);                        // any logged-in user
-router.delete("/:id", authenticate, authorize("admin"), handler); // admin only
+Use the auth & RBAC middlewares:
+```js
+const {
+  authenticate,
+  requireRole,
+  requirePermission,
+  requireCaseAccess,
+} = require("../middleware/auth");
+
+router.get("/", authenticate, requirePermission("case:view"), handler);
+router.get("/:id", authenticate, requirePermission("case:view"), requireCaseAccess, handler);
+router.delete("/:id", authenticate, requireRole("ADMIN", "INVESTIGATING_OFFICER"), handler);
 ```
 
 ---

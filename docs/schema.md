@@ -25,12 +25,52 @@ This document describes the PostgreSQL schema implemented in [`backend/prisma/sc
 | `mfaSecret` | `String` | nullable | Encrypted MFA secret (never returned) |
 | `publicKey` | `String` | nullable | Ed25519 SPKI PEM public key for signature verification |
 | `encryptedPrivateKey` | `String` | nullable | AES-256-GCM encrypted Ed25519 private key (never logged or returned) |
+| `failedLoginAttempts` | `Int` | default `0` | Consecutive failed login attempts counter |
+| `lockedUntil` | `DateTime` | nullable | Account lockout expiration timestamp |
 | `lastLoginAt` | `DateTime` | nullable | Timestamp of last successful login |
 | `createdAt` | `DateTime` | default `now()` | Record creation time |
 | `updatedAt` | `DateTime` | auto-update | Record last update time |
 
 **Indexes**: `role`, `isActive`  
-**Relations**: `createdCases`, `caseAssignments`, `uploadedDocuments`, `documentVersions`, `collectedEvidence`, `custodianEvidence`, `transfersFrom`, `transfersTo`, `createdRelationships`, `signatures`, `auditLogs`, `resolvedAlerts`
+**Relations**: `createdCases`, `caseAssignments`, `uploadedDocuments`, `documentVersions`, `collectedEvidence`, `custodianEvidence`, `transfersFrom`, `transfersTo`, `createdRelationships`, `signatures`, `auditLogs`, `resolvedAlerts`, `loginHistory`, `refreshTokens`
+
+---
+
+## LoginHistory
+
+**Table**: `login_history`
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `id` | `String` | PK, UUID | Unique identifier |
+| `userId` | `String` | FK → `users.id`, nullable | Matching user account (if known) |
+| `email` | `String` | NOT NULL | Attempted login email |
+| `success` | `Boolean` | NOT NULL | Whether login succeeded |
+| `failureReason` | `String` | nullable | Failure reason (`INVALID_CREDENTIALS`, `ACCOUNT_LOCKED`, `USER_NOT_FOUND`, `ACCOUNT_DISABLED`) |
+| `ipAddress` | `String` | nullable | Client IP address |
+| `userAgent` | `String` | nullable | Client user-agent |
+| `createdAt` | `DateTime` | default `now()` | Attempt timestamp |
+
+**Indexes**: `[userId, createdAt]`, `[email, createdAt]`, `success`
+
+---
+
+## RefreshToken
+
+**Table**: `refresh_tokens`
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `id` | `String` | PK, UUID | Session ID (`sid` claim in JWT) |
+| `tokenHash` | `String` | UNIQUE, NOT NULL | SHA-256 digest of opaque refresh token |
+| `userId` | `String` | FK → `users.id`, NOT NULL | Owning user |
+| `expiresAt` | `DateTime` | NOT NULL | Refresh token expiration timestamp |
+| `revokedAt` | `DateTime` | nullable | Revocation timestamp (set on logout/rotation) |
+| `ipAddress` | `String` | nullable | Client IP address |
+| `userAgent` | `String` | nullable | Client user-agent |
+| `createdAt` | `DateTime` | default `now()` | Session creation timestamp |
+
+**Indexes**: `userId`, `expiresAt`
 
 ---
 

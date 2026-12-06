@@ -147,6 +147,8 @@ model User {
   mfaSecret           String?
   publicKey           String?
   encryptedPrivateKey String?
+  failedLoginAttempts Int       @default(0)
+  lockedUntil         DateTime?
   lastLoginAt         DateTime?
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
@@ -164,6 +166,8 @@ model User {
   signatures           DigitalSignature[]
   auditLogs            AuditLog[]
   resolvedAlerts       Alert[]                @relation("AlertResolver")
+  loginHistory         LoginHistory[]
+  refreshTokens        RefreshToken[]
 
   @@index([role])
   @@index([isActive])
@@ -458,4 +462,43 @@ model Alert {
   @@index([type])
   @@index([createdAt])
   @@map("alerts")
+}
+
+// ─── LoginHistory ─────────────────────────────────────────────────────────────
+model LoginHistory {
+  id            String   @id @default(uuid())
+  userId        String?
+  email         String
+  success       Boolean
+  failureReason String?
+  ipAddress     String?
+  userAgent     String?
+  createdAt     DateTime @default(now())
+
+  // Relations
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([email, createdAt])
+  @@index([success])
+  @@map("login_history")
+}
+
+// ─── RefreshToken ─────────────────────────────────────────────────────────────
+model RefreshToken {
+  id        String    @id @default(uuid())
+  tokenHash String    @unique
+  userId    String
+  expiresAt DateTime
+  revokedAt DateTime?
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime  @default(now())
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
 }

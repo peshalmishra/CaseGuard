@@ -8,13 +8,38 @@ import Evidence from "./pages/Evidence";
 import Search from "./pages/Search";
 import { useAuth } from "./context/AuthContext";
 
+function ProtectedRoute({ permission, children }) {
+  const { isAuthenticated, can } = useAuth();
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace />;
+  }
+  if (permission && !can(permission)) {
+    return <Navigate to="/dashboard" replace />;
+  }
+  return children;
+}
+
 function App() {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isInitializing } = useAuth();
+
+  if (isInitializing) {
+    return (
+      <div className="min-h-screen bg-charcoal-900 flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-8 h-8 border-2 border-accent-500 border-t-transparent rounded-full animate-spin" />
+          <p className="text-sm text-charcoal-200">Verifying session...</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <Routes>
       {/* Public routes */}
-      <Route path="/login" element={<Login />} />
+      <Route
+        path="/login"
+        element={isAuthenticated ? <Navigate to="/dashboard" replace /> : <Login />}
+      />
 
       {/* Protected routes — wrapped in the app shell */}
       <Route
@@ -25,14 +50,45 @@ function App() {
       >
         <Route index element={<Navigate to="/dashboard" replace />} />
         <Route path="dashboard" element={<Dashboard />} />
-        <Route path="cases" element={<Cases />} />
-        <Route path="documents" element={<Documents />} />
-        <Route path="evidence" element={<Evidence />} />
-        <Route path="search" element={<Search />} />
+        <Route
+          path="cases"
+          element={
+            <ProtectedRoute permission="case:view">
+              <Cases />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="documents"
+          element={
+            <ProtectedRoute permission="document:view">
+              <Documents />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="evidence"
+          element={
+            <ProtectedRoute permission="evidence:view">
+              <Evidence />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="search"
+          element={
+            <ProtectedRoute permission="case:view">
+              <Search />
+            </ProtectedRoute>
+          }
+        />
       </Route>
 
       {/* Fallback */}
-      <Route path="*" element={<Navigate to="/dashboard" replace />} />
+      <Route
+        path="*"
+        element={<Navigate to={isAuthenticated ? "/dashboard" : "/login"} replace />}
+      />
     </Routes>
   );
 }

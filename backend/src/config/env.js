@@ -10,6 +10,12 @@ const env = {
   PORT: parseInt(process.env.PORT || "5000", 10),
   DATABASE_URL: process.env.DATABASE_URL || "",
   JWT_SECRET: process.env.JWT_SECRET || "dev_secret_CHANGE_ME",
+  JWT_ACCESS_EXPIRES_IN: process.env.JWT_ACCESS_EXPIRES_IN || "15m",
+  JWT_REFRESH_EXPIRES_IN_DAYS: parseInt(process.env.JWT_REFRESH_EXPIRES_IN_DAYS || "7", 10),
+  AUTH_MAX_FAILED_ATTEMPTS: parseInt(process.env.AUTH_MAX_FAILED_ATTEMPTS || "5", 10),
+  AUTH_LOCKOUT_MINUTES: parseInt(process.env.AUTH_LOCKOUT_MINUTES || "15", 10),
+  LOGIN_RATE_LIMIT_MAX: parseInt(process.env.LOGIN_RATE_LIMIT_MAX || "15", 10),
+  LOGIN_RATE_LIMIT_WINDOW_MS: parseInt(process.env.LOGIN_RATE_LIMIT_WINDOW_MS || "900000", 10),
   CORS_ORIGINS: (process.env.CORS_ORIGINS || "http://localhost:3000").split(","),
 };
 

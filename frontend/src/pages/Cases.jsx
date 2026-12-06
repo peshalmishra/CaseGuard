@@ -1,4 +1,5 @@
 import ComingSoon from "../components/ComingSoon";
+import { useAuth } from "../context/AuthContext";
 
 const icon = (
   <svg className="w-8 h-8" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.6}>
@@ -7,20 +8,44 @@ const icon = (
 );
 
 export default function Cases() {
+  const { can } = useAuth();
+
+  const roleActions = [
+    { label: "Create Case", permission: "case:create", style: "bg-navy-500 text-white" },
+    { label: "Modify Case", permission: "case:modify", style: "bg-amber-500 text-white" },
+    { label: "Assign Team", permission: "case:assign", style: "bg-charcoal-600 text-white" },
+    { label: "Archive / Delete", permission: "case:delete", style: "bg-red-600 text-white" },
+  ].filter((a) => can(a.permission));
+
   return (
-    <ComingSoon
-      title="Case Management"
-      description="Create, track, and manage all active and closed cases. Assign investigators, set priorities, and monitor case timelines."
-      owner="Dev 2 — Cases Module"
-      icon={icon}
-      features={[
-        "Create and manage cases with full metadata",
-        "Assign investigators and update case status",
-        "Case timeline and activity audit trail",
-        "Filter & sort by status, priority, and date",
-        "Link evidence and documents to cases",
-        "Case archiving and soft-deletion (admin only)",
-      ]}
-    />
+    <div className="space-y-4">
+      {roleActions.length > 0 && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {roleActions.map((a) => (
+            <button
+              key={a.label}
+              type="button"
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold shadow-sm opacity-90 cursor-default ${a.style}`}
+            >
+              {a.label}
+            </button>
+          ))}
+        </div>
+      )}
+      <ComingSoon
+        title="Case Management"
+        description="Create, track, and manage all active and closed cases. Assign investigators, set priorities, and monitor case timelines."
+        owner="Dev 2 — Cases Module"
+        icon={icon}
+        features={[
+          "Create and manage cases with full metadata",
+          "Assign investigators and update case status",
+          "Case timeline and activity audit trail",
+          "Filter & sort by status, priority, and date",
+          "Link evidence and documents to cases",
+          "Case archiving and soft-deletion (admin / lead investigator)",
+        ]}
+      />
+    </div>
   );
 }

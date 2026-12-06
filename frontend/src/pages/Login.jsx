@@ -5,8 +5,8 @@ import { useAuth } from "../context/AuthContext";
 export default function Login() {
   const { login, isLoading } = useAuth();
   const navigate = useNavigate();
-  const [email, setEmail] = useState("alex.johnson@precinct7.gov");
-  const [password, setPassword] = useState("password");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
 
   const handleSubmit = async (e) => {
@@ -14,7 +14,7 @@ export default function Login() {
     setError("");
     const result = await login(email, password);
     if (result.success) {
-      navigate("/dashboard");
+      navigate("/dashboard", { replace: true });
     } else {
       setError(result.error || "Login failed. Please try again.");
     }
@@ -37,17 +37,9 @@ export default function Login() {
         {/* Card */}
         <div className="bg-white/5 backdrop-blur-md border border-white/10 rounded-xl2 p-8 shadow-2xl">
           <h2 className="text-white font-semibold text-lg mb-1">Sign in to your account</h2>
-          <p className="text-charcoal-300 text-sm mb-6">Access is restricted to authorized personnel.</p>
-
-          {/* Dev Notice */}
-          <div className="flex items-start gap-2.5 bg-accent-500/10 border border-accent-500/30 rounded-lg px-3 py-2.5 mb-5">
-            <svg className="w-4 h-4 text-accent-400 mt-0.5 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" />
-            </svg>
-            <p className="text-accent-300 text-xs leading-relaxed">
-              <strong className="text-accent-200">Dev mode:</strong> Click Sign In with pre-filled credentials. Real auth will be implemented by Dev 1.
-            </p>
-          </div>
+          <p className="text-charcoal-300 text-sm mb-6">
+            Access is restricted to authorized personnel. Sessions are audited.
+          </p>
 
           <form onSubmit={handleSubmit} className="space-y-4">
             {/* Email */}
@@ -59,6 +51,7 @@ export default function Login() {
                 id="login-email"
                 type="email"
                 autoComplete="email"
+                placeholder="officer@caseguard.gov"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
@@ -75,6 +68,7 @@ export default function Login() {
                 id="login-password"
                 type="password"
                 autoComplete="current-password"
+                placeholder="Enter your password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
@@ -84,7 +78,12 @@ export default function Login() {
 
             {/* Error */}
             {error && (
-              <p className="text-red-400 text-sm">{error}</p>
+              <div
+                role="alert"
+                className="rounded-lg bg-red-500/15 border border-red-500/40 px-3 py-2 text-red-300 text-sm"
+              >
+                {error}
+              </div>
             )}
 
             {/* Submit */}

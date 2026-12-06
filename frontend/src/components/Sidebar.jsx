@@ -36,15 +36,19 @@ const Icons = {
 };
 
 const navItems = [
-  { to: "/dashboard", label: "Dashboard", Icon: Icons.Dashboard },
-  { to: "/cases",     label: "Cases",     Icon: Icons.Cases },
-  { to: "/documents", label: "Documents", Icon: Icons.Documents },
-  { to: "/evidence",  label: "Evidence",  Icon: Icons.Evidence },
-  { to: "/search",    label: "Search",    Icon: Icons.Search },
+  { to: "/dashboard", label: "Dashboard", Icon: Icons.Dashboard, permission: null },
+  { to: "/cases",     label: "Cases",     Icon: Icons.Cases,     permission: "case:view" },
+  { to: "/documents", label: "Documents", Icon: Icons.Documents, permission: "document:view" },
+  { to: "/evidence",  label: "Evidence",  Icon: Icons.Evidence,  permission: "evidence:view" },
+  { to: "/search",    label: "Search",    Icon: Icons.Search,    permission: "case:view" },
 ];
 
 export default function Sidebar() {
-  const { user } = useAuth();
+  const { user, can, roleLabel } = useAuth();
+
+  const visibleNavItems = navItems.filter(
+    (item) => !item.permission || can(item.permission)
+  );
 
   return (
     <aside
@@ -67,7 +71,7 @@ export default function Sidebar() {
         <p className="px-3 mb-2 text-2xs font-semibold tracking-widest uppercase text-charcoal-400">
           Navigation
         </p>
-        {navItems.map(({ to, label, Icon }) => (
+        {visibleNavItems.map(({ to, label, Icon }) => (
           <NavLink
             key={to}
             to={to}
@@ -91,7 +95,9 @@ export default function Sidebar() {
             </div>
             <div className="overflow-hidden">
               <p className="text-white text-sm font-medium truncate">{user.name}</p>
-              <p className="text-charcoal-300 text-2xs truncate">{user.badgeNumber} · {user.department}</p>
+              <p className="text-charcoal-300 text-2xs truncate">
+                {user.badgeNumber ? `${user.badgeNumber} · ` : ""}{roleLabel}
+              </p>
             </div>
           </div>
         </div>

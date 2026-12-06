@@ -16,14 +16,14 @@
 
 const express = require("express");
 const router = express.Router();
-const { authenticate } = require("../middleware/auth");
+const { authenticate, requireRole, requirePermission, requireCaseAccess } = require("../middleware/auth");
 
 // All case routes require authentication
 router.use(authenticate);
 
 // ── GET /api/cases ────────────────────────────────────────────────────────────
 // TODO: Query database, support pagination (?page=1&limit=20) and filters
-router.get("/", (req, res) => {
+router.get("/", requirePermission("case:view"), (req, res) => {
   res.success({
     message: "Cases route placeholder — implement CRUD in cases.js",
     cases: [],
@@ -34,25 +34,25 @@ router.get("/", (req, res) => {
 
 // ── POST /api/cases ───────────────────────────────────────────────────────────
 // TODO: Validate body, create Case record, log to AuditLog
-router.post("/", (req, res) => {
+router.post("/", requirePermission("case:create"), (req, res) => {
   res.success({ message: "Create case placeholder" }, 201);
 });
 
 // ── GET /api/cases/:id ────────────────────────────────────────────────────────
 // TODO: Fetch case by ID, 404 if not found
-router.get("/:id", (req, res) => {
+router.get("/:id", requirePermission("case:view"), requireCaseAccess, (req, res) => {
   res.success({ message: `Get case ${req.params.id} placeholder`, case: null });
 });
 
 // ── PUT /api/cases/:id ────────────────────────────────────────────────────────
 // TODO: Validate body, update Case, log to AuditLog
-router.put("/:id", (req, res) => {
+router.put("/:id", requirePermission("case:modify"), requireCaseAccess, (req, res) => {
   res.success({ message: `Update case ${req.params.id} placeholder` });
 });
 
 // ── DELETE /api/cases/:id ─────────────────────────────────────────────────────
 // TODO: Soft-delete or archive case, restrict to admin
-router.delete("/:id", (req, res) => {
+router.delete("/:id", requireRole("ADMIN", "INVESTIGATING_OFFICER"), requireCaseAccess, (req, res) => {
   res.success({ message: `Delete case ${req.params.id} placeholder` });
 });
 

@@ -17,13 +17,13 @@
 
 const express = require("express");
 const router = express.Router();
-const { authenticate } = require("../middleware/auth");
+const { authenticate, requirePermission } = require("../middleware/auth");
 
 router.use(authenticate);
 
 // ── GET /api/documents ────────────────────────────────────────────────────────
 // TODO: Filter by ?caseId=, support pagination
-router.get("/", (req, res) => {
+router.get("/", requirePermission("document:view"), (req, res) => {
   res.success({
     message: "Documents route placeholder — implement in documents.js",
     documents: [],
@@ -33,22 +33,22 @@ router.get("/", (req, res) => {
 
 // ── POST /api/documents ───────────────────────────────────────────────────────
 // TODO: Handle multipart upload, store file, create Document record
-router.post("/", (req, res) => {
+router.post("/", requirePermission("document:upload"), (req, res) => {
   res.success({ message: "Upload document placeholder" }, 201);
 });
 
 // ── GET /api/documents/:id ────────────────────────────────────────────────────
-router.get("/:id", (req, res) => {
+router.get("/:id", requirePermission("document:view"), (req, res) => {
   res.success({ message: `Get document ${req.params.id} placeholder`, document: null });
 });
 
 // ── PUT /api/documents/:id ────────────────────────────────────────────────────
-router.put("/:id", (req, res) => {
+router.put("/:id", requirePermission("document:modify"), (req, res) => {
   res.success({ message: `Update document ${req.params.id} placeholder` });
 });
 
 // ── DELETE /api/documents/:id ─────────────────────────────────────────────────
-router.delete("/:id", (req, res) => {
+router.delete("/:id", requirePermission("document:delete"), (req, res) => {
   res.success({ message: `Delete document ${req.params.id} placeholder` });
 });
 
