@@ -1,20 +1,15 @@
 /**
  * middleware/auth.js — Real JWT Authentication, RBAC & Case Access Middleware
  *
- * Exports:
- *   - SAFE_USER_SELECT (never selects passwordHash, mfaSecret, encryptedPrivateKey)
- *   - sanitizeUser(user)
- *   - signAccessToken(user, sessionId)
- *   - authenticate / createAuthenticate(db)
- *   - requireRole(...roles) / authorize(...roles)
- *   - requirePermission(permission)
- *   - requireCaseAccess(options) / createRequireCaseAccess(db, options)
+ * Reads access tokens from httpOnly cookies (cg_access_token) first,
+ * falling back to Authorization: Bearer <token> for programmatic API clients.
  */
 
 const jwt = require("jsonwebtoken");
 const env = require("../config/env");
 const prisma = require("../config/database");
 const { getPermissionsForRole, hasPermission } = require("../config/permissions");
+const { ACCESS_COOKIE_NAME } = require("../utils/cookies");
 
 const SAFE_USER_SELECT = {
   id: true,
@@ -82,19 +77,52 @@ function signAccessToken(user, sessionId) {
 }
 
 /**
+ * Sign a short-lived MFA challenge token (5m) before full login completion.
+ * @param {object} user
+ * @returns {string}
+ */
+function signMfaChallengeToken(user) {
+  return jwt.sign(
+    { sub: user.id, purpose: "mfa_challenge" },
+    env.JWT_SECRET,
+    { algorithm: "HS256", expiresIn: "5m" }
+  );
+}
+
+/**
+ * Verify an MFA challenge token and return decoded claims.
+ * @param {string} token
+ * @returns {object}
+ */
+function verifyMfaChallengeToken(token) {
+  const decoded = jwt.verify(token, env.JWT_SECRET, { algorithms: ["HS256"] });
+  if (decoded.purpose !== "mfa_challenge" || !decoded.sub) {
+    throw new Error("Invalid MFA challenge token.");
+  }
+  return decoded;
+}
+
+function extractAccessToken(req) {
+  const cookieToken = req.cookies?.[ACCESS_COOKIE_NAME];
+  if (cookieToken && typeof cookieToken === "string") {
+    return cookieToken.trim();
+  }
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith("Bearer ")) {
+    return authHeader.slice(7).trim();
+  }
+  return "";
+}
+
+/**
  * Factory for authenticate middleware (supports injecting a mock DB in unit tests).
  */
 function createAuthenticate(db = prisma) {
   return async function authenticate(req, res, next) {
     try {
-      const authHeader = req.headers.authorization;
-      if (!authHeader || !authHeader.startsWith("Bearer ")) {
-        return res.fail("Authentication required. Provide a Bearer token.", 401);
-      }
-
-      const token = authHeader.slice(7).trim();
+      const token = extractAccessToken(req);
       if (!token) {
-        return res.fail("Authentication token is empty.", 401);
+        return res.fail("Authentication required.", 401);
       }
 
       let decoded;
@@ -105,6 +133,10 @@ function createAuthenticate(db = prisma) {
           return res.fail("Access token expired.", 401);
         }
         return res.fail("Invalid authentication token.", 401);
+      }
+
+      if (decoded.purpose === "mfa_challenge") {
+        return res.fail("MFA verification required before accessing resources.", 401);
       }
 
       const user = await db.user.findUnique({
@@ -259,6 +291,8 @@ module.exports = {
   SAFE_USER_SELECT,
   sanitizeUser,
   signAccessToken,
+  signMfaChallengeToken,
+  verifyMfaChallengeToken,
   createAuthenticate,
   authenticate,
   requireRole,

@@ -8,6 +8,8 @@ import Documents from "./pages/Documents";
 import Evidence from "./pages/Evidence";
 import Search from "./pages/Search";
 import Audit from "./pages/Audit";
+import Users from "./pages/Users";
+import SecuritySettings from "./pages/SecuritySettings";
 import { useAuth } from "./context/AuthContext";
 
 function ProtectedRoute({ permission, roles, children }) {
@@ -103,6 +105,15 @@ function App() {
             </ProtectedRoute>
           }
         />
+        <Route
+          path="users"
+          element={
+            <ProtectedRoute roles={["ADMIN"]} permission="user:manage">
+              <Users />
+            </ProtectedRoute>
+          }
+        />
+        <Route path="security" element={<SecuritySettings />} />
       </Route>
 
       {/* Fallback */}

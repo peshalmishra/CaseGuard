@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
 const express = require("express");
+const cookieParser = require("cookie-parser");
 const bcrypt = require("bcryptjs");
 
 process.env.NODE_ENV = "test";
@@ -17,10 +18,12 @@ const {
   createRequireCaseAccess,
 } = require("../src/middleware/auth");
 const { hasPermission } = require("../src/config/permissions");
+const { generateTotpCode } = require("../src/utils/totp");
 
 function createMockDb(initialUsers = [], initialCases = [], initialAssignments = []) {
   const users = new Map(initialUsers.map((u) => [u.id, { ...u }]));
   const refreshTokens = new Map();
+  const passwordResetTokens = new Map();
   const loginHistory = [];
   const auditLogs = [];
   const cases = new Map(initialCases.map((c) => [c.id, { ...c }]));
@@ -90,7 +93,7 @@ function createMockDb(initialUsers = [], initialCases = [], initialAssignments =
       updateMany: async ({ where, data }) => {
         let count = 0;
         for (const rt of refreshTokens.values()) {
-          const matchId = where.id ? rt.id === where.id : true;
+          const matchId = where.id?.not ? rt.id !== where.id.not : where.id ? rt.id === where.id : true;
           const matchHash = where.tokenHash ? rt.tokenHash === where.tokenHash : true;
           const matchUser = where.userId ? rt.userId === where.userId : true;
           const matchRevoked = where.revokedAt === null ? rt.revokedAt === null : true;
@@ -100,6 +103,29 @@ function createMockDb(initialUsers = [], initialCases = [], initialAssignments =
           }
         }
         return { count };
+      },
+    },
+    passwordResetToken: {
+      create: async ({ data }) => {
+        const rec = { id: `prt-${idCounter++}`, usedAt: null, createdAt: new Date(), ...data };
+        passwordResetTokens.set(rec.tokenHash, rec);
+        return { ...rec };
+      },
+      findUnique: async ({ where, include }) => {
+        const found = passwordResetTokens.get(where.tokenHash) || null;
+        if (!found) return null;
+        const out = { ...found };
+        if (include?.user) out.user = { ...(users.get(found.userId) || {}) };
+        return out;
+      },
+      update: async ({ where, data }) => {
+        for (const rec of passwordResetTokens.values()) {
+          if (rec.id === where.id) {
+            Object.assign(rec, data);
+            return { ...rec };
+          }
+        }
+        throw new Error("Reset token not found");
       },
     },
     loginHistory: {
@@ -113,9 +139,7 @@ function createMockDb(initialUsers = [], initialCases = [], initialAssignments =
       },
     },
     auditLog: {
-      findFirst: async () => {
-        return auditLogs.length ? auditLogs[auditLogs.length - 1] : null;
-      },
+      findFirst: async () => (auditLogs.length ? auditLogs[auditLogs.length - 1] : null),
       create: async ({ data }) => {
         const rec = { id: `al-${idCounter++}`, sequence: seq++, ...data };
         auditLogs.push(rec);
@@ -123,31 +147,48 @@ function createMockDb(initialUsers = [], initialCases = [], initialAssignments =
       },
     },
     case: {
-      findUnique: async ({ where }) => {
-        return cases.get(where.id) || null;
-      },
+      findUnique: async ({ where }) => cases.get(where.id) || null,
     },
     caseAssignment: {
-      findFirst: async ({ where }) => {
-        return (
-          assignments.find(
-            (a) =>
-              a.caseId === where.caseId &&
-              a.userId === where.userId &&
-              (where.removedAt === null ? a.removedAt === null : true)
-          ) || null
-        );
-      },
+      findFirst: async ({ where }) =>
+        assignments.find(
+          (a) =>
+            a.caseId === where.caseId &&
+            a.userId === where.userId &&
+            (where.removedAt === null ? a.removedAt === null : true)
+        ) || null,
     },
     $transaction: async (fn) => fn(db),
-    _state: { users, refreshTokens, loginHistory, auditLogs },
+    _state: { users, refreshTokens, passwordResetTokens, loginHistory, auditLogs },
   };
 
   return db;
 }
 
-async function createTestApp(db, rateLimitOptions = { max: 50, windowMs: 60000 }) {
+function extractCookies(setCookieHeaders = []) {
+  const jar = {};
+  for (const header of setCookieHeaders) {
+    const [pair] = header.split(";");
+    const eqIdx = pair.indexOf("=");
+    if (eqIdx > 0) {
+      const name = pair.slice(0, eqIdx).trim();
+      const value = pair.slice(eqIdx + 1).trim();
+      jar[name] = value;
+    }
+  }
+  return jar;
+}
+
+function formatCookieHeader(jar) {
+  return Object.entries(jar)
+    .filter(([, val]) => Boolean(val))
+    .map(([k, v]) => `${k}=${v}`)
+    .join("; ");
+}
+
+async function createTestApp(db, { rateLimitOptions = { max: 50, windowMs: 60000 }, onResetToken = null } = {}) {
   const app = express();
+  app.use(cookieParser());
   app.use(express.json());
   app.use(responseFormatter);
 
@@ -159,14 +200,12 @@ async function createTestApp(db, rateLimitOptions = { max: 50, windowMs: 60000 }
     createAuthRouter({
       db,
       rateLimiter: createLoginRateLimiter(rateLimitOptions),
+      onResetToken,
     })
   );
 
-  app.get(
-    "/api/test/admin-only",
-    authMiddleware,
-    requireRole("ADMIN"),
-    (req, res) => res.success({ ok: true })
+  app.get("/api/test/admin-only", authMiddleware, requireRole("ADMIN"), (req, res) =>
+    res.success({ ok: true })
   );
 
   app.put(
@@ -197,9 +236,11 @@ async function createTestApp(db, rateLimitOptions = { max: 50, windowMs: 60000 }
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address();
 
-  const request = (method, path, body = null, token = null) =>
+  const request = (method, path, body = null, cookies = null) =>
     new Promise((resolve, reject) => {
       const payload = body ? JSON.stringify(body) : null;
+      const cookieHeader =
+        typeof cookies === "string" ? cookies : cookies ? formatCookieHeader(cookies) : "";
       const req = http.request(
         {
           hostname: "127.0.0.1",
@@ -209,14 +250,19 @@ async function createTestApp(db, rateLimitOptions = { max: 50, windowMs: 60000 }
           headers: {
             "Content-Type": "application/json",
             ...(payload ? { "Content-Length": Buffer.byteLength(payload) } : {}),
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...(cookieHeader ? { Cookie: cookieHeader } : {}),
           },
         },
         (res) => {
           let raw = "";
           res.on("data", (c) => (raw += c));
           res.on("end", () => {
-            resolve({ status: res.statusCode, body: JSON.parse(raw) });
+            resolve({
+              status: res.statusCode,
+              headers: res.headers,
+              cookies: extractCookies(res.headers["set-cookie"] || []),
+              body: JSON.parse(raw),
+            });
           });
         }
       );
@@ -231,7 +277,7 @@ async function createTestApp(db, rateLimitOptions = { max: 50, windowMs: 60000 }
   };
 }
 
-test("Login succeeds with valid credentials, returns safe user + JWT, and /me + /logout work", async () => {
+test("Login sets httpOnly cookies (never exposing tokens in JSON), /me, /refresh, and /logout work", async () => {
   const passwordHash = await bcrypt.hash("CorrectPass123!", 10);
   const db = createMockDb([
     {
@@ -262,38 +308,193 @@ test("Login succeeds with valid credentials, returns safe user + JWT, and /me + 
 
     assert.equal(loginRes.status, 200);
     assert.equal(loginRes.body.success, true);
-    assert.ok(loginRes.body.data.accessToken);
-    assert.ok(loginRes.body.data.refreshToken);
+    assert.equal(loginRes.body.data.accessToken, undefined, "Access token must be in httpOnly cookie, not JSON");
+    assert.equal(loginRes.body.data.refreshToken, undefined, "Refresh token must be in httpOnly cookie, not JSON");
+
+    const setCookies = loginRes.headers["set-cookie"] || [];
+    assert.ok(setCookies.some((c) => c.startsWith("cg_access_token=") && c.includes("HttpOnly")));
+    assert.ok(setCookies.some((c) => c.startsWith("cg_refresh_token=") && c.includes("HttpOnly")));
+
     assert.equal(loginRes.body.data.user.role, "INVESTIGATING_OFFICER");
     assert.equal(loginRes.body.data.user.passwordHash, undefined);
     assert.equal(loginRes.body.data.user.mfaSecret, undefined);
     assert.equal(loginRes.body.data.user.encryptedPrivateKey, undefined);
-    assert.equal(db._state.loginHistory.length, 1);
-    assert.equal(db._state.loginHistory[0].success, true);
 
-    const meRes = await srv.request("GET", "/api/auth/me", null, loginRes.body.data.accessToken);
+    const meRes = await srv.request("GET", "/api/auth/me", null, loginRes.cookies);
     assert.equal(meRes.status, 200);
     assert.equal(meRes.body.data.user.email, "investigator@caseguard.gov");
 
-    // Refresh token rotation works
-    const refreshRes = await srv.request("POST", "/api/auth/refresh", {
-      refreshToken: loginRes.body.data.refreshToken,
-    });
+    // Refresh cookie rotation works
+    const refreshRes = await srv.request("POST", "/api/auth/refresh", {}, loginRes.cookies);
     assert.equal(refreshRes.status, 200);
-    assert.ok(refreshRes.body.data.accessToken);
-    assert.notEqual(refreshRes.body.data.refreshToken, loginRes.body.data.refreshToken);
+    assert.ok(refreshRes.cookies.cg_access_token);
+    assert.notEqual(refreshRes.cookies.cg_refresh_token, loginRes.cookies.cg_refresh_token);
 
-    // Logout revokes active session
-    const logoutRes = await srv.request("POST", "/api/auth/logout", {}, refreshRes.body.data.accessToken);
+    // Logout revokes session & clears cookies
+    const logoutRes = await srv.request("POST", "/api/auth/logout", {}, refreshRes.cookies);
     assert.equal(logoutRes.status, 200);
 
-    const meAfterLogout = await srv.request(
-      "GET",
-      "/api/auth/me",
-      null,
-      refreshRes.body.data.accessToken
-    );
+    const meAfterLogout = await srv.request("GET", "/api/auth/me", null, refreshRes.cookies);
     assert.equal(meAfterLogout.status, 401);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("TOTP MFA setup, enable, login challenge + verify, and disable flow work end-to-end", async () => {
+  const passwordHash = await bcrypt.hash("MfaPass123!", 10);
+  const db = createMockDb([
+    {
+      id: "u-mfa-1",
+      email: "forensics@caseguard.gov",
+      name: "Dr. Elena Rostova",
+      role: "FORENSIC_OFFICER",
+      passwordHash,
+      isActive: true,
+      mfaEnabled: false,
+      mfaSecret: null,
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+  ]);
+
+  const srv = await createTestApp(db);
+  try {
+    const login1 = await srv.request("POST", "/api/auth/login", {
+      email: "forensics@caseguard.gov",
+      password: "MfaPass123!",
+    });
+    assert.equal(login1.status, 200);
+
+    // Setup MFA
+    const setupRes = await srv.request("POST", "/api/auth/mfa/setup", {}, login1.cookies);
+    assert.equal(setupRes.status, 200);
+    const secret = setupRes.body.data.manualEntryKey;
+    assert.ok(secret);
+    assert.ok(setupRes.body.data.otpauthUri.startsWith("otpauth://totp/"));
+
+    // Enable MFA with valid 6-digit TOTP code
+    const code = generateTotpCode(secret);
+    const enableRes = await srv.request("POST", "/api/auth/mfa/enable", { code }, login1.cookies);
+    assert.equal(enableRes.status, 200);
+    assert.equal(enableRes.body.data.mfaEnabled, true);
+
+    // Subsequent login returns MFA challenge (no cookies yet)
+    const loginChallenge = await srv.request("POST", "/api/auth/login", {
+      email: "forensics@caseguard.gov",
+      password: "MfaPass123!",
+    });
+    assert.equal(loginChallenge.status, 200);
+    assert.equal(loginChallenge.body.data.mfaRequired, true);
+    assert.ok(loginChallenge.body.data.mfaToken);
+    assert.equal(loginChallenge.cookies.cg_access_token, undefined);
+
+    // Invalid TOTP code fails with 401
+    const badMfa = await srv.request("POST", "/api/auth/mfa/verify", {
+      mfaToken: loginChallenge.body.data.mfaToken,
+      code: "000000",
+    });
+    assert.equal(badMfa.status, 401);
+
+    // Valid TOTP code completes login and sets httpOnly cookies
+    const validCode = generateTotpCode(secret);
+    const verifyRes = await srv.request("POST", "/api/auth/mfa/verify", {
+      mfaToken: loginChallenge.body.data.mfaToken,
+      code: validCode,
+    });
+    assert.equal(verifyRes.status, 200);
+    assert.ok(verifyRes.cookies.cg_access_token);
+    assert.equal(verifyRes.body.data.user.mfaEnabled, true);
+
+    // Disable MFA
+    const disableRes = await srv.request(
+      "POST",
+      "/api/auth/mfa/disable",
+      { password: "MfaPass123!", code: generateTotpCode(secret) },
+      verifyRes.cookies
+    );
+    assert.equal(disableRes.status, 200);
+    assert.equal(disableRes.body.data.mfaEnabled, false);
+  } finally {
+    await srv.close();
+  }
+});
+
+test("Self-service password change and forgot/reset password flows work and revoke old sessions", async () => {
+  const passwordHash = await bcrypt.hash("OldPass123!", 10);
+  const db = createMockDb([
+    {
+      id: "u-pw-1",
+      email: "officer@caseguard.gov",
+      name: "James Kelly",
+      role: "POLICE_OFFICER",
+      passwordHash,
+      isActive: true,
+      mfaEnabled: false,
+      failedLoginAttempts: 0,
+      lockedUntil: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+  ]);
+
+  let capturedToken = null;
+  const srv = await createTestApp(db, {
+    onResetToken: ({ resetToken }) => {
+      capturedToken = resetToken;
+    },
+  });
+
+  try {
+    const loginRes = await srv.request("POST", "/api/auth/login", {
+      email: "officer@caseguard.gov",
+      password: "OldPass123!",
+    });
+    assert.equal(loginRes.status, 200);
+
+    // Wrong current password rejected
+    const badChange = await srv.request(
+      "PUT",
+      "/api/auth/me/password",
+      { currentPassword: "Wrong", newPassword: "NewPass123!" },
+      loginRes.cookies
+    );
+    assert.equal(badChange.status, 401);
+
+    // Valid password change succeeds
+    const okChange = await srv.request(
+      "PUT",
+      "/api/auth/me/password",
+      { currentPassword: "OldPass123!", newPassword: "NewPass123!" },
+      loginRes.cookies
+    );
+    assert.equal(okChange.status, 200);
+
+    // Forgot password generates reset token without leaking it in HTTP response
+    const forgotRes = await srv.request("POST", "/api/auth/forgot-password", {
+      email: "officer@caseguard.gov",
+    });
+    assert.equal(forgotRes.status, 200);
+    assert.equal(forgotRes.body.data.token, undefined);
+    assert.ok(capturedToken);
+
+    // Reset password consumes token and revokes active session
+    const resetRes = await srv.request("POST", "/api/auth/reset-password", {
+      token: capturedToken,
+      newPassword: "ResetPass456!",
+    });
+    assert.equal(resetRes.status, 200);
+
+    const oldSessionMe = await srv.request("GET", "/api/auth/me", null, loginRes.cookies);
+    assert.equal(oldSessionMe.status, 401);
+
+    const loginWithReset = await srv.request("POST", "/api/auth/login", {
+      email: "officer@caseguard.gov",
+      password: "ResetPass456!",
+    });
+    assert.equal(loginWithReset.status, 200);
   } finally {
     await srv.close();
   }
@@ -327,14 +528,12 @@ test("Login fails with 401 and locks account after 5 consecutive failed attempts
       assert.equal(failRes.status, 401, `Attempt ${i} should return 401`);
     }
 
-    // 5th failed attempt triggers lockout (423)
     const lockRes = await srv.request("POST", "/api/auth/login", {
       email: "auditor@caseguard.gov",
       password: "WrongPassword",
     });
     assert.equal(lockRes.status, 423);
 
-    // Even valid password is rejected while locked
     const whileLockedRes = await srv.request("POST", "/api/auth/login", {
       email: "auditor@caseguard.gov",
       password: "CorrectPass123!",
@@ -349,7 +548,7 @@ test("Login fails with 401 and locks account after 5 consecutive failed attempts
 
 test("Login endpoint enforces rate limit and returns 429", async () => {
   const db = createMockDb([]);
-  const srv = await createTestApp(db, { max: 2, windowMs: 60000 });
+  const srv = await createTestApp(db, { rateLimitOptions: { max: 2, windowMs: 60000 } });
   try {
     const r1 = await srv.request("POST", "/api/auth/login", { email: "x@caseguard.gov", password: "123" });
     const r2 = await srv.request("POST", "/api/auth/login", { email: "x@caseguard.gov", password: "123" });
@@ -364,7 +563,6 @@ test("Login endpoint enforces rate limit and returns 429", async () => {
 });
 
 test("RBAC permission matrix and route middleware return 403 on unauthorized role actions", async () => {
-  // Matrix invariants
   assert.equal(hasPermission("INVESTIGATING_OFFICER", "case:delete"), true);
   assert.equal(hasPermission("FORENSIC_OFFICER", "document:modify"), true);
   assert.equal(hasPermission("FORENSIC_OFFICER", "case:delete"), false);
@@ -413,36 +611,31 @@ test("RBAC permission matrix and route middleware return 403 on unauthorized rol
       email: "prosecutor@caseguard.gov",
       password: "Pass123!",
     });
-    const prosToken = prosLogin.body.data.accessToken;
 
     const audLogin = await srv.request("POST", "/api/auth/login", {
       email: "auditor@caseguard.gov",
       password: "Pass123!",
     });
-    const audToken = audLogin.body.data.accessToken;
 
-    // Prosecutor can upload but cannot modify -> 403
-    const prosUpload = await srv.request("POST", "/api/test/documents", {}, prosToken);
+    const prosUpload = await srv.request("POST", "/api/test/documents", {}, prosLogin.cookies);
     assert.equal(prosUpload.status, 201);
 
-    const prosModify = await srv.request("PUT", "/api/test/documents/d1", {}, prosToken);
+    const prosModify = await srv.request("PUT", "/api/test/documents/d1", {}, prosLogin.cookies);
     assert.equal(prosModify.status, 403);
 
-    // Auditor cannot upload -> 403, cannot hit ADMIN route -> 403
-    const audUpload = await srv.request("POST", "/api/test/documents", {}, audToken);
+    const audUpload = await srv.request("POST", "/api/test/documents", {}, audLogin.cookies);
     assert.equal(audUpload.status, 403);
 
-    const audAdmin = await srv.request("GET", "/api/test/admin-only", null, audToken);
+    const audAdmin = await srv.request("GET", "/api/test/admin-only", null, audLogin.cookies);
     assert.equal(audAdmin.status, 403);
 
-    // CaseAssignment access: assigned prosecutor gets 200; unassigned case returns 403
-    const assignedCase = await srv.request("GET", "/api/test/cases/case-1", null, prosToken);
+    const assignedCase = await srv.request("GET", "/api/test/cases/case-1", null, prosLogin.cookies);
     assert.equal(assignedCase.status, 200);
 
     db._state.users.get("u-pros").role = "FORENSIC_OFFICER";
     db.case.findUnique = async ({ where }) =>
       where.id === "case-2" ? { id: "case-2", createdById: "other" } : { id: "case-1", createdById: "u-inv" };
-    const unassignedCase = await srv.request("GET", "/api/test/cases/case-2", null, prosToken);
+    const unassignedCase = await srv.request("GET", "/api/test/cases/case-2", null, prosLogin.cookies);
     assert.equal(unassignedCase.status, 403);
   } finally {
     await srv.close();

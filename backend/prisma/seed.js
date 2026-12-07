@@ -37,30 +37,9 @@ const {
   computeAuditEntryHash,
   computeTransferEntryHash,
 } = require("../src/utils/hash");
+const { generateEncryptedKeyPair } = require("../src/utils/keys");
 
 const prisma = new PrismaClient();
-
-/**
- * Generate an Ed25519 keypair and encrypt the private key using AES-256-GCM.
- * Private keys are never logged or returned.
- */
-function generateEncryptedKeyPair(wrappingSecret) {
-  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519", {
-    publicKeyEncoding: { type: "spki", format: "pem" },
-    privateKeyEncoding: { type: "pkcs8", format: "pem" },
-  });
-
-  const key = crypto.createHash("sha256").update(wrappingSecret).digest();
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
-  const encrypted = Buffer.concat([cipher.update(privateKey, "utf8"), cipher.final()]);
-  const authTag = cipher.getAuthTag();
-
-  return {
-    publicKey,
-    encryptedPrivateKey: `${iv.toString("hex")}:${authTag.toString("hex")}:${encrypted.toString("hex")}`,
-  };
-}
 
 const DEMO_USERS = [
   {

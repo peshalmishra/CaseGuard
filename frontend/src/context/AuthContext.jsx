@@ -1,15 +1,9 @@
 /**
- * AuthContext.jsx — Real JWT Authentication & RBAC Context
+ * AuthContext.jsx — HttpOnly Cookie JWT Authentication, MFA & RBAC Context
  */
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
-import api, {
-  clearTokens,
-  getAccessToken,
-  getRefreshToken,
-  setOnAuthExpired,
-  setTokens,
-} from "../api/client";
+import api, { setOnAuthExpired } from "../api/client";
 
 const AuthContext = createContext(null);
 
@@ -36,22 +30,24 @@ export function AuthProvider({ children }) {
   const [isInitializing, setIsInitializing] = useState(true);
 
   const resetAuthState = useCallback(() => {
-    clearTokens();
     setUser(null);
     setPermissions([]);
   }, []);
 
-  useEffect(() => {
-    setOnAuthExpired(() => {
-      setUser(null);
-      setPermissions([]);
-    });
-
-    const hasStoredSession = Boolean(getAccessToken() || getRefreshToken());
-    if (!hasStoredSession) {
-      setIsInitializing(false);
-      return;
+  const refreshMe = useCallback(async () => {
+    const res = await api.get("/auth/me");
+    const data = res.data?.data;
+    if (data?.user) {
+      setUser(data.user);
+      setPermissions(data.permissions || []);
+      return data.user;
     }
+    resetAuthState();
+    return null;
+  }, [resetAuthState]);
+
+  useEffect(() => {
+    setOnAuthExpired(resetAuthState);
 
     let cancelled = false;
     api
@@ -87,11 +83,22 @@ export function AuthProvider({ children }) {
     try {
       const res = await api.post("/auth/login", { email, password });
       const data = res.data?.data;
-      if (!res.data?.success || !data?.accessToken || !data?.user) {
+      if (!res.data?.success) {
         return { success: false, error: res.data?.error || "Login failed." };
       }
 
-      setTokens(data.accessToken, data.refreshToken);
+      if (data?.mfaRequired && data?.mfaToken) {
+        return {
+          success: false,
+          mfaRequired: true,
+          mfaToken: data.mfaToken,
+        };
+      }
+
+      if (!data?.user) {
+        return { success: false, error: "Unexpected login response." };
+      }
+
       setUser(data.user);
       setPermissions(data.permissions || []);
       return { success: true, user: data.user };
@@ -106,14 +113,33 @@ export function AuthProvider({ children }) {
     }
   };
 
-  const logout = async () => {
-    const refreshToken = getRefreshToken();
+  const verifyMfaLogin = async (mfaToken, code) => {
+    setIsLoading(true);
     try {
-      if (getAccessToken()) {
-        await api.post("/auth/logout", refreshToken ? { refreshToken } : {});
+      const res = await api.post("/auth/mfa/verify", { mfaToken, code });
+      const data = res.data?.data;
+      if (!res.data?.success || !data?.user) {
+        return { success: false, error: res.data?.error || "MFA verification failed." };
       }
+      setUser(data.user);
+      setPermissions(data.permissions || []);
+      return { success: true, user: data.user };
+    } catch (err) {
+      const errorMsg =
+        err.response?.data?.error ||
+        err.message ||
+        "Invalid 6-digit verification code.";
+      return { success: false, error: errorMsg };
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const logout = async () => {
+    try {
+      await api.post("/auth/logout", {});
     } catch {
-      // Ignore network errors during logout; always clear client session
+      // Clear local state regardless of network status
     } finally {
       resetAuthState();
     }
@@ -136,6 +162,8 @@ export function AuthProvider({ children }) {
     isLoading,
     isInitializing,
     login,
+    verifyMfaLogin,
+    refreshMe,
     logout,
     can,
     hasRole,

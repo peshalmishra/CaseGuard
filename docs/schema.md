@@ -32,7 +32,7 @@ This document describes the PostgreSQL schema implemented in [`backend/prisma/sc
 | `updatedAt` | `DateTime` | auto-update | Record last update time |
 
 **Indexes**: `role`, `isActive`  
-**Relations**: `createdCases`, `caseAssignments`, `uploadedDocuments`, `documentVersions`, `collectedEvidence`, `custodianEvidence`, `transfersFrom`, `transfersTo`, `createdRelationships`, `signatures`, `auditLogs`, `resolvedAlerts`, `loginHistory`, `refreshTokens`
+**Relations**: `createdCases`, `caseAssignments`, `uploadedDocuments`, `documentVersions`, `collectedEvidence`, `custodianEvidence`, `transfersFrom`, `transfersTo`, `createdRelationships`, `signatures`, `auditLogs`, `resolvedAlerts`, `loginHistory`, `refreshTokens`, `passwordResetTokens`
 
 ---
 
@@ -69,6 +69,23 @@ This document describes the PostgreSQL schema implemented in [`backend/prisma/sc
 | `ipAddress` | `String` | nullable | Client IP address |
 | `userAgent` | `String` | nullable | Client user-agent |
 | `createdAt` | `DateTime` | default `now()` | Session creation timestamp |
+
+**Indexes**: `userId`, `expiresAt`
+
+---
+
+## PasswordResetToken
+
+**Table**: `password_reset_tokens`
+
+| Column | Type | Constraints | Description |
+|---|---|---|---|
+| `id` | `String` | PK, UUID | Unique identifier |
+| `tokenHash` | `String` | UNIQUE, NOT NULL | SHA-256 digest of one-time reset token |
+| `userId` | `String` | FK → `users.id`, NOT NULL | Target user |
+| `expiresAt` | `DateTime` | NOT NULL | Token expiration timestamp |
+| `usedAt` | `DateTime` | nullable | When reset token was consumed |
+| `createdAt` | `DateTime` | default `now()` | Creation timestamp |
 
 **Indexes**: `userId`, `expiresAt`
 

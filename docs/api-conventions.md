@@ -101,18 +101,25 @@ res.fail(message, statusCode?)   // 400 by default
 
 ## Authentication & RBAC
 
-All protected routes require a `Bearer` token header:
-
-```
-Authorization: Bearer <jwt_token>
-```
+Browser sessions store JWT access and refresh tokens in `httpOnly` cookies (`cg_access_token` and `cg_refresh_token` with `SameSite=Lax`). Programmatic API clients may also supply `Authorization: Bearer <jwt_token>`.
 
 Auth endpoints:
-- `POST /api/auth/login` — Validate credentials (rate-limited, locks after 5 failures), return short-lived `accessToken`, `refreshToken`, `user`, and `permissions`.
-- `POST /api/auth/refresh` — Rotate `refreshToken` and issue a fresh `accessToken`.
-- `POST /api/auth/logout` — Revoke active session/refresh token and append `USER_LOGOUT` audit log.
+- `POST /api/auth/login` — Validate credentials (rate-limited, locks after 5 failures); sets `httpOnly` cookies or returns `{ mfaRequired: true, mfaToken }` when TOTP MFA is enabled.
+- `POST /api/auth/mfa/verify` — Complete MFA login with `{ mfaToken, code }` (6-digit TOTP) and set `httpOnly` cookies.
+- `POST /api/auth/mfa/setup` / `POST /api/auth/mfa/enable` / `POST /api/auth/mfa/disable` — Manage TOTP MFA on the authenticated user's account.
+- `POST /api/auth/refresh` — Rotate `cg_refresh_token` cookie and issue a fresh `cg_access_token` cookie.
+- `POST /api/auth/logout` — Revoke active session/refresh token, clear `httpOnly` cookies, and append `USER_LOGOUT` audit log.
 - `GET /api/auth/me` — Return safe authenticated user profile and permission matrix.
+- `PUT /api/auth/me/password` — Self-service password change (revokes other sessions).
+- `POST /api/auth/forgot-password` / `POST /api/auth/reset-password` — One-time token password reset flow.
 - `GET /api/auth/login-history` — Return recent login attempts for current user (or all for `ADMIN`/`AUDITOR`).
+
+User Administration endpoints (`ADMIN` only):
+- `GET /api/users` — Filtered, paginated list of users (`SAFE_USER_SELECT`).
+- `POST /api/users` — Create user with bcrypt-hashed password and Ed25519 keypair.
+- `GET /api/users/:id` / `PUT /api/users/:id` — Read or edit user profile, role, and active status.
+- `PATCH /api/users/:id/status` / `DELETE /api/users/:id` — Deactivate or reactivate user (revokes sessions on deactivation).
+- `POST /api/users/:id/reset-password` — Admin-initiated password reset (revokes active sessions and clears lockout).
 
 Use the auth & RBAC middlewares:
 ```js

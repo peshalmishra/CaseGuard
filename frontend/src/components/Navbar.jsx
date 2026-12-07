@@ -10,6 +10,8 @@ const PAGE_TITLES = {
   "/evidence":  "Evidence",
   "/search":    "Search",
   "/audit":     "Audit Log",
+  "/users":     "User Administration",
+  "/security":  "Account Security & MFA",
 };
 
 export default function Navbar() {
@@ -94,6 +96,17 @@ export default function Navbar() {
                   <p className="text-xs text-gray-500 mt-0.5">{user.email}</p>
                   <p className="text-2xs font-semibold text-amber-700 uppercase mt-1">{roleLabel}</p>
                 </div>
+                <button
+                  id="security-menu-item"
+                  role="menuitem"
+                  className="w-full text-left px-4 py-2.5 text-sm text-gray-700 hover:bg-gray-50 transition-colors"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    navigate("/security");
+                  }}
+                >
+                  Security & MFA
+                </button>
                 <button
                   id="logout-menu-item"
                   role="menuitem"
