@@ -210,7 +210,7 @@ export default function Dashboard() {
                 { name: "Documents", dev: "Stage 4", status: "Active", badge: "bg-emerald-100 text-emerald-700" },
                 { name: "Audit Log", dev: "Stage 5", status: "Active", badge: "bg-emerald-100 text-emerald-700" },
                 { name: "Search", dev: "Stage 0", status: "Active", badge: "bg-emerald-100 text-emerald-700" },
-                { name: "Evidence", dev: "Dev 4", status: "Scaffold", badge: "bg-amber-100 text-amber-700" },
+                { name: "Evidence", dev: "MVP", status: "Active", badge: "bg-emerald-100 text-emerald-700" },
               ].map((m) => (
                 <div key={m.name} className="flex items-center justify-between text-xs">
                   <div>

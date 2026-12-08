@@ -211,3 +211,15 @@ router.get("/:id", authenticate, async (req, res, next) => {
 
 - `GET /api/audit` — Filtered (`action`, `entityType`, `entityId`, `userId`, `caseId`, `from`, `to`, `q`) and paginated audit trail ordered newest-first.
 - `GET /api/audit/verify-chain` — Walks the entire `audit_logs` hash chain from genesis to latest and reports `{ valid, totalEntries, verifiedCount, brokenAtIndex, brokenEntryId, brokenSequence, reason }`.
+
+---
+
+## Evidence & Chain-of-Custody Endpoints
+
+- `GET /api/evidence` — Filtered, paginated list of accessible evidence items.
+- `POST /api/evidence` — Register physical (JSON) or digital (multipart encrypted via `StorageService`) evidence with SHA-256 hashing.
+- `GET /api/evidence/:id` / `PUT /api/evidence/:id` / `DELETE /api/evidence/:id` — Read, update, or mark `DISPOSED`.
+- `POST /api/evidence/:id/chain-of-custody` — Append a hash-chained `EvidenceTransfer` (`prevHash` → `entryHash`) and update `currentCustodianId`.
+- `GET /api/evidence/:id/chain-of-custody` — Retrieve custody history and chain verification status.
+- `POST /api/evidence/:id/verify` — Verify custody transfer hash chain and optional encrypted digital file integrity (`MATCH` / `MISMATCH`).
+- `GET /api/evidence/:id/download` — Decrypt and stream digital evidence file after integrity verification.

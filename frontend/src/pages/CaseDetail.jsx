@@ -3,6 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import api from "../api/client";
 import DocumentUploadModal from "../components/DocumentUploadModal";
 import DocumentVersionDrawer from "../components/DocumentVersionDrawer";
+import EvidenceTransferDrawer from "../components/EvidenceTransferDrawer";
 import { formatRoleLabel, useAuth } from "../context/AuthContext";
 import {
   CASE_PRIORITY_META,
@@ -67,6 +68,7 @@ export default function CaseDetail() {
   const [docUploadOpen, setDocUploadOpen] = useState(false);
   const [drawerDoc, setDrawerDoc] = useState(null);
   const [docVerifyResults, setDocVerifyResults] = useState({});
+  const [drawerEvidence, setDrawerEvidence] = useState(null);
 
   const loadCaseDetail = useCallback(async () => {
     setLoading(true);
@@ -614,7 +616,12 @@ export default function CaseDetail() {
 
       {activeTab === "evidence" && (
         <div className="card space-y-3">
-          <h3 className="font-semibold text-gray-900">Registered Evidence</h3>
+          <div className="flex items-center justify-between">
+            <h3 className="font-semibold text-gray-900">Registered Evidence</h3>
+            <Link to="/evidence" className="text-xs font-semibold text-navy-600 hover:underline">
+              Open Evidence Vault →
+            </Link>
+          </div>
           {caseData.evidence?.length === 0 ? (
             <p className="text-sm text-gray-500">No evidence registered for this case yet.</p>
           ) : (
@@ -635,14 +642,24 @@ export default function CaseDetail() {
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="badge bg-purple-100 text-purple-800">{ev.status}</span>
-                    <span className="text-xs text-gray-400">
-                      {ev._count?.transfers ?? 0} transfers
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDrawerEvidence(ev)}
+                      className="btn-secondary text-xs py-1 px-2.5"
+                    >
+                      Custody ({ev._count?.transfers ?? 0})
+                    </button>
                   </div>
                 </div>
               ))}
             </div>
           )}
+
+          <EvidenceTransferDrawer
+            evidenceItem={drawerEvidence}
+            onClose={() => setDrawerEvidence(null)}
+            onUpdated={() => loadCaseDetail()}
+          />
         </div>
       )}
 
