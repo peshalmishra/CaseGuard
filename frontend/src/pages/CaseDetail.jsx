@@ -652,6 +652,12 @@ export default function CaseDetail() {
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="badge bg-purple-100 text-purple-800">{ev.status}</span>
+                    <Link
+                      to={`/evidence/${ev.id}`}
+                      className="btn-secondary text-xs py-1 px-2.5"
+                    >
+                      Detail
+                    </Link>
                     <button
                       type="button"
                       onClick={() => setDrawerEvidence(ev)}

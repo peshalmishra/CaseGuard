@@ -350,13 +350,22 @@ async function main() {
           evidenceId: ev1.id,
           fromUserId: officer.id,
           toUserId: custodian.id,
+          initiatedById: officer.id,
+          status: "ACCEPTED",
           fromLocation: "Patrol Unit 7 Transport",
           toLocation: "Evidence Locker B-14, Secure Vault",
           reason: "Intake into Central Evidence Vault Locker B-14",
           conditionNotes: "Tamper seal #TS-88102 intact",
           prevHash: GENESIS_HASH,
           entryHash: t1Hash,
+          signature: signHashWithPrivateKey(t1Hash, officer.encryptedPrivateKey, wrappingSecret),
+          receiverSignature: signHashWithPrivateKey(
+            t1Hash,
+            custodian.encryptedPrivateKey,
+            wrappingSecret
+          ),
           transferredAt: t1At,
+          acceptedAt: t1At,
         },
       });
 
@@ -394,13 +403,26 @@ async function main() {
           evidenceId: ev2.id,
           fromUserId: investigator.id,
           toUserId: forensic.id,
+          initiatedById: investigator.id,
+          status: "ACCEPTED",
           fromLocation: "Scene Evidence Kit #12",
           toLocation: "Forensic Lab Bench #2 (Climate Controlled)",
           reason: "Transfer to Forensics Lab for circuit board imaging",
           conditionNotes: "Anti-static bag sealed #AS-4419",
           prevHash: GENESIS_HASH,
           entryHash: t2Hash,
+          signature: signHashWithPrivateKey(
+            t2Hash,
+            investigator.encryptedPrivateKey,
+            wrappingSecret
+          ),
+          receiverSignature: signHashWithPrivateKey(
+            t2Hash,
+            forensic.encryptedPrivateKey,
+            wrappingSecret
+          ),
           transferredAt: t2At,
+          acceptedAt: t2At,
         },
       });
 

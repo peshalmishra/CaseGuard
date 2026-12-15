@@ -191,7 +191,7 @@ Stores immutable version metadata for AES-256-GCM encrypted files on local disk 
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `id` | `String` | PK, UUID | Unique identifier |
-| `evidenceNumber` | `String` | UNIQUE, NOT NULL | Tag number (e.g., `EV-2026-0812-01`) |
+| `evidenceNumber` | `String` | NOT NULL (`@@unique([caseId, evidenceNumber])`) | Per-case tag number (auto-generated `E-001`, `E-002`, ...) |
 | `title` | `String` | NOT NULL | Short evidence title |
 | `description` | `String` | NOT NULL | Detailed description |
 | `type` | `EvidenceType` | NOT NULL | Evidence category |
@@ -213,7 +213,7 @@ Stores immutable version metadata for AES-256-GCM encrypted files on local disk 
 | `createdAt` | `DateTime` | default `now()` | Record creation time |
 | `updatedAt` | `DateTime` | auto-update | Record last update time |
 
-**Indexes**: `caseId`, `status`, `type`, `collectedById`, `currentCustodianId`, `sha256Hash`
+**Constraints & Indexes**: `@@unique([caseId, evidenceNumber])`, `caseId`, `status`, `type`, `collectedById`, `currentCustodianId`, `sha256Hash`
 
 ---
 
@@ -221,24 +221,30 @@ Stores immutable version metadata for AES-256-GCM encrypted files on local disk 
 
 **Table**: `evidence_transfers`
 
-Append-only hash-chained custody transfers.
+Append-only signed, hash-chained custody transfers. No edit/delete endpoints are exposed.
 
 | Column | Type | Constraints | Description |
 |---|---|---|---|
 | `id` | `String` | PK, UUID | Unique identifier |
 | `evidenceId` | `String` | FK → `evidence.id`, NOT NULL | Transferred evidence |
-| `fromUserId` | `String` | FK → `users.id`, NOT NULL | Releasing user |
-| `toUserId` | `String` | FK → `users.id`, NOT NULL | Receiving user |
+| `fromUserId` | `String` | FK → `users.id`, NOT NULL | Releasing custodian (`fromCustodian`) |
+| `toUserId` | `String` | FK → `users.id`, NOT NULL | Receiving custodian (`toCustodian`) |
+| `initiatedById` | `String` | FK → `users.id`, nullable | Initiator (`fromCustodian` or `ADMIN`) |
+| `status` | `TransferStatus` | default `ACCEPTED` | `PENDING`, `ACCEPTED`, `REJECTED` |
+| `newStatus` | `EvidenceStatus` | nullable | Status applied when receiver accepts |
 | `fromLocation` | `String` | nullable | Origin location |
 | `toLocation` | `String` | nullable | Destination location |
 | `reason` | `String` | NOT NULL | Transfer justification |
 | `conditionNotes` | `String` | nullable | Seal/condition verification notes |
-| `prevHash` | `String` | nullable | `entryHash` of prior transfer (or genesis 64-zero hash) |
+| `prevHash` | `String` | nullable | `entryHash` of prior accepted transfer (or genesis 64-zero hash) |
 | `entryHash` | `String` | NOT NULL | SHA-256 hash of transfer payload + `prevHash` |
+| `signature` | `String` | nullable | Initiator ECDSA P-256 signature over `entryHash` |
+| `receiverSignature` | `String` | nullable | Receiver ECDSA P-256 signature over `entryHash` |
 | `blockchainTxHash` | `String` | nullable | Linked `LedgerBlock.blockHash` |
-| `transferredAt` | `DateTime` | default `now()` | Transfer timestamp |
+| `transferredAt` | `DateTime` | default `now()` | Initiation timestamp |
+| `acceptedAt` | `DateTime` | nullable | Receiver acceptance timestamp |
 
-**Indexes**: `[evidenceId, transferredAt]`, `fromUserId`, `toUserId`, `entryHash`
+**Indexes**: `[evidenceId, transferredAt]`, `fromUserId`, `toUserId`, `status`, `entryHash`
 
 ---
 

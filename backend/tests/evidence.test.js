@@ -15,10 +15,26 @@ const errorHandler = require("../src/middleware/errorHandler");
 const { createAuthenticate, signAccessToken } = require("../src/middleware/auth");
 const { createUploadMiddleware } = require("../src/middleware/upload");
 const { LocalEncryptedStorage } = require("../src/services/storage/LocalEncryptedStorage");
+const { createCasesRouter } = require("../src/routes/cases");
 const { createEvidenceRouter } = require("../src/routes/evidence");
-const { GENESIS_HASH, sha256 } = require("../src/utils/hash");
+const { generateEncryptedKeyPair, signHashWithPrivateKey } = require("../src/utils/keys");
+const {
+  GENESIS_HASH,
+  sha256,
+  computeTransferEntryHash,
+} = require("../src/utils/hash");
 
 const USERS = {
+  admin: {
+    id: "00000000-0000-4000-8000-000000000000",
+    email: "admin@caseguard.gov",
+    name: "Elena Vance",
+    role: "ADMIN",
+    badgeNumber: "A-0001",
+    isActive: true,
+    mfaEnabled: false,
+    ...generateEncryptedKeyPair(),
+  },
   inv: {
     id: "11111111-1111-4111-8111-111111111111",
     email: "investigator@caseguard.gov",
@@ -27,6 +43,7 @@ const USERS = {
     badgeNumber: "D-4412",
     isActive: true,
     mfaEnabled: false,
+    ...generateEncryptedKeyPair(),
   },
   custodian: {
     id: "22222222-2222-4222-8222-222222222222",
@@ -36,6 +53,17 @@ const USERS = {
     badgeNumber: "E-2104",
     isActive: true,
     mfaEnabled: false,
+    ...generateEncryptedKeyPair(),
+  },
+  forensic: {
+    id: "33333333-3333-4333-8333-333333333333",
+    email: "forensics@caseguard.gov",
+    name: "Dr. Elena Rostova",
+    role: "FORENSIC_OFFICER",
+    badgeNumber: "F-5509",
+    isActive: true,
+    mfaEnabled: false,
+    ...generateEncryptedKeyPair(),
   },
   auditor: {
     id: "44444444-4444-4444-8444-444444444444",
@@ -45,45 +73,68 @@ const USERS = {
     badgeNumber: "AU-9901",
     isActive: true,
     mfaEnabled: false,
+    ...generateEncryptedKeyPair(),
   },
   unassigned: {
-    id: "33333333-3333-4333-8333-333333333333",
-    email: "forensics@caseguard.gov",
-    name: "Dr. Elena Rostova",
-    role: "FORENSIC_OFFICER",
-    badgeNumber: "F-5509",
+    id: "55555555-5555-4555-8555-555555555555",
+    email: "unassigned@caseguard.gov",
+    name: "Unassigned Officer",
+    role: "POLICE_OFFICER",
+    badgeNumber: "P-9999",
     isActive: true,
     mfaEnabled: false,
+    ...generateEncryptedKeyPair(),
   },
 };
 
 function createEvidenceMockDb() {
   const users = new Map(Object.values(USERS).map((u) => [u.id, { ...u }]));
-  const caseId = "aaaaaaaa-aaaa-4aaa-8aaa-000000000001";
+  const case1Id = "aaaaaaaa-aaaa-4aaa-8aaa-000000000001";
+  const case2Id = "aaaaaaaa-aaaa-4aaa-8aaa-000000000002";
   const cases = new Map([
-    [caseId, { id: caseId, caseNumber: "CR-2026-0812", title: "Bank Robbery", createdById: USERS.inv.id }],
+    [
+      case1Id,
+      { id: case1Id, caseNumber: "CR-2026-0812", title: "Bank Robbery", createdById: USERS.inv.id },
+    ],
+    [
+      case2Id,
+      { id: case2Id, caseNumber: "CR-2026-1033", title: "Arson", createdById: USERS.inv.id },
+    ],
   ]);
   const assignments = [
-    { caseId, userId: USERS.inv.id, roleOnCase: "LEAD_INVESTIGATOR", removedAt: null },
-    { caseId, userId: USERS.custodian.id, roleOnCase: "EVIDENCE_CUSTODIAN", removedAt: null },
+    { caseId: case1Id, userId: USERS.inv.id, roleOnCase: "LEAD_INVESTIGATOR", removedAt: null },
+    { caseId: case1Id, userId: USERS.custodian.id, roleOnCase: "EVIDENCE_CUSTODIAN", removedAt: null },
+    { caseId: case1Id, userId: USERS.forensic.id, roleOnCase: "FORENSIC_LEAD", removedAt: null },
+    { caseId: case2Id, userId: USERS.inv.id, roleOnCase: "LEAD_INVESTIGATOR", removedAt: null },
   ];
   const evidence = new Map();
   const transfers = [];
+  const digitalSignatures = [];
   const auditLogs = [];
   const alerts = [];
   let seq = 1;
   let idNum = 1;
   const nextId = () => `cccccccc-cccc-4ccc-8ccc-${String(idNum++).padStart(12, "0")}`;
 
+  const pickSelect = (rec, select) => {
+    if (!select) return { ...rec };
+    const out = {};
+    for (const k of Object.keys(select)) if (select[k]) out[k] = rec[k];
+    return out;
+  };
+
+  const enrichTransfer = (t) => ({
+    ...t,
+    fromUser: users.get(t.fromUserId) || null,
+    toUser: users.get(t.toUserId) || null,
+    initiatedBy: users.get(t.initiatedById || t.fromUserId) || null,
+  });
+
   const db = {
     user: {
       findUnique: async ({ where, select }) => {
         const u = users.get(where.id) || null;
-        if (!u) return null;
-        if (!select) return { ...u };
-        const out = {};
-        for (const k of Object.keys(select)) if (select[k]) out[k] = u[k];
-        return out;
+        return u ? pickSelect(u, select) : null;
       },
       findMany: async () => [...users.values()],
     },
@@ -110,6 +161,14 @@ function createEvidenceMockDb() {
           currentCustodian: users.get(rec.currentCustodianId),
         };
       },
+      findFirst: async ({ where }) => {
+        for (const ev of evidence.values()) {
+          if (Object.entries(where).every(([k, val]) => ev[k] === val)) {
+            return { ...ev };
+          }
+        }
+        return null;
+      },
       findUnique: async ({ where, include }) => {
         const ev = evidence.get(where.id) || null;
         if (!ev) return null;
@@ -121,22 +180,27 @@ function createEvidenceMockDb() {
           out.transfers = transfers
             .filter((t) => t.evidenceId === ev.id)
             .sort((a, b) => a.transferredAt - b.transferredAt)
-            .map((t) => ({
-              ...t,
-              fromUser: users.get(t.fromUserId),
-              toUser: users.get(t.toUserId),
-            }));
+            .map(enrichTransfer);
         }
         return out;
       },
-      findMany: async () =>
-        [...evidence.values()].map((ev) => ({
+      findMany: async ({ where, select } = {}) => {
+        const list = [...evidence.values()].filter((ev) =>
+          !where?.caseId ? true : ev.caseId === where.caseId
+        );
+        if (select) return list.map((ev) => pickSelect(ev, select));
+        return list.map((ev) => ({
           ...ev,
           case: cases.get(ev.caseId),
           collectedBy: users.get(ev.collectedById),
           currentCustodian: users.get(ev.currentCustodianId),
+          transfers: transfers
+            .filter((t) => t.evidenceId === ev.id)
+            .sort((a, b) => b.transferredAt - a.transferredAt)
+            .map(enrichTransfer),
           _count: { transfers: transfers.filter((t) => t.evidenceId === ev.id).length },
-        })),
+        }));
+      },
       count: async () => evidence.size,
       update: async ({ where, data }) => {
         const ev = evidence.get(where.id);
@@ -150,8 +214,14 @@ function createEvidenceMockDb() {
       },
     },
     evidenceTransfer: {
+      findUnique: async ({ where }) => {
+        const found = transfers.find((t) => t.id === where.id) || null;
+        return found ? enrichTransfer(found) : null;
+      },
       findFirst: async ({ where, orderBy }) => {
-        let list = transfers.filter((t) => t.evidenceId === where.evidenceId);
+        let list = transfers.filter((t) =>
+          Object.entries(where).every(([k, val]) => t[k] === val)
+        );
         if (orderBy?.transferredAt === "desc") {
           list = [...list].sort((a, b) => b.transferredAt - a.transferredAt);
         }
@@ -160,22 +230,26 @@ function createEvidenceMockDb() {
       create: async ({ data }) => {
         const rec = { id: nextId(), ...data };
         transfers.push(rec);
-        return {
-          ...rec,
-          fromUser: users.get(rec.fromUserId),
-          toUser: users.get(rec.toUserId),
-        };
+        return enrichTransfer(rec);
+      },
+      update: async ({ where, data }) => {
+        const tr = transfers.find((t) => t.id === where.id);
+        Object.assign(tr, data);
+        return enrichTransfer(tr);
       },
       findMany: async ({ where, orderBy }) => {
         const list = transfers.filter((t) => t.evidenceId === where.evidenceId);
         if (orderBy?.transferredAt === "asc") {
           list.sort((a, b) => a.transferredAt - b.transferredAt);
         }
-        return list.map((t) => ({
-          ...t,
-          fromUser: users.get(t.fromUserId),
-          toUser: users.get(t.toUserId),
-        }));
+        return list.map(enrichTransfer);
+      },
+    },
+    digitalSignature: {
+      create: async ({ data }) => {
+        const rec = { id: nextId(), signedAt: new Date(), ...data };
+        digitalSignatures.push(rec);
+        return rec;
       },
     },
     auditLog: {
@@ -194,7 +268,15 @@ function createEvidenceMockDb() {
       },
     },
     $transaction: async (fn) => fn(db),
-    _state: { caseId, evidence, transfers, auditLogs, alerts },
+    _state: {
+      caseId: case1Id,
+      case2Id,
+      evidence,
+      transfers,
+      digitalSignatures,
+      auditLogs,
+      alerts,
+    },
   };
 
   return db;
@@ -226,6 +308,7 @@ async function startEvidenceServer(db, storage) {
   app.use(responseFormatter);
   const authMiddleware = createAuthenticate(db);
   const uploadMiddleware = createUploadMiddleware({ maxSizeMb: 1 });
+  app.use("/api/cases", createCasesRouter({ db, authMiddleware, storage, uploadMiddleware }));
   app.use("/api/evidence", createEvidenceRouter({ db, storage, authMiddleware, uploadMiddleware }));
   app.use(errorHandler);
 
@@ -233,10 +316,18 @@ async function startEvidenceServer(db, storage) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address();
 
-  const request = (method, reqPath, { body = null, contentType = "application/json", user = null } = {}) =>
+  const request = (
+    method,
+    reqPath,
+    { body = null, contentType = "application/json", user = null } = {}
+  ) =>
     new Promise((resolve, reject) => {
       const token = user ? signAccessToken(user) : null;
-      const buf = body ? (Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body))) : null;
+      const buf = body
+        ? Buffer.isBuffer(body)
+          ? body
+          : Buffer.from(JSON.stringify(body))
+        : null;
       const req = http.request(
         {
           hostname: "127.0.0.1",
@@ -256,7 +347,9 @@ async function startEvidenceServer(db, storage) {
             const ct = res.headers["content-type"] || "";
             resolve({
               status: res.statusCode,
-              body: ct.includes("application/json") ? JSON.parse(rawBuf.toString("utf8")) : rawBuf,
+              body: ct.includes("application/json")
+                ? JSON.parse(rawBuf.toString("utf8"))
+                : rawBuf,
             });
           });
         }
@@ -269,7 +362,7 @@ async function startEvidenceServer(db, storage) {
   return { request, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
-test("Evidence registration, encrypted digital download, hash-chained custody transfers, and tamper detection", async () => {
+test("Per-case E-001 evidence CRUD, two-step signed custody transfers, append-only enforcement & audit logging", async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "caseguard-ev-"));
   const storage = new LocalEncryptedStorage({
     rootDir: tmpDir,
@@ -279,11 +372,9 @@ test("Evidence registration, encrypted digital download, hash-chained custody tr
   const srv = await startEvidenceServer(db, storage);
 
   try {
-    // Auditor cannot register evidence -> 403
-    const audCreate = await srv.request("POST", "/api/evidence", {
+    // 1. Auditor cannot register evidence -> 403
+    const audCreate = await srv.request("POST", `/api/cases/${db._state.caseId}/evidence`, {
       body: {
-        caseId: db._state.caseId,
-        title: "Blocked",
         description: "Should be denied",
         type: "PHYSICAL",
       },
@@ -291,28 +382,63 @@ test("Evidence registration, encrypted digital download, hash-chained custody tr
     });
     assert.equal(audCreate.status, 403);
 
-    // Investigator registers digital evidence with encrypted file
+    // 2. Case 1 Item 1 -> auto E-001 with encrypted digital file
     const digitalBytes = Buffer.from("RAW-FORENSIC-LOG-IMAGE-001");
     const multi = buildMultipart(
       {
-        caseId: db._state.caseId,
         title: "Bank CCTV DVR Image",
         description: "Bitwise forensic image of teller lobby DVR.",
         type: "DIGITAL",
+        collectionLocation: "Teller Cage #1",
         storageLocation: "Digital Forensics Cage #2",
       },
       { filename: "dvr-log.txt", mimeType: "text/plain", buffer: digitalBytes }
     );
 
-    const regRes = await srv.request("POST", "/api/evidence", {
+    const reg1 = await srv.request("POST", `/api/cases/${db._state.caseId}/evidence`, {
       body: multi.body,
       contentType: multi.contentType,
       user: USERS.inv,
     });
-    assert.equal(regRes.status, 201);
-    const evId = regRes.body.data.evidence.id;
-    assert.equal(regRes.body.data.evidence.sha256Hash, sha256(digitalBytes));
-    assert.equal(regRes.body.data.evidence.hasFile, true);
+    assert.equal(reg1.status, 201);
+    const evId = reg1.body.data.evidence.id;
+    assert.equal(reg1.body.data.evidence.evidenceNumber, "E-001");
+    assert.equal(reg1.body.data.evidence.sha256Hash, sha256(digitalBytes));
+    assert.equal(reg1.body.data.evidence.hasFile, true);
+
+    // Case 1 Item 2 -> auto E-002; Case 2 Item 1 -> auto E-001 (per-case unique)
+    const reg2 = await srv.request("POST", `/api/cases/${db._state.caseId}/evidence`, {
+      body: {
+        title: "9mm Shell Casing",
+        description: "Recovered near west entrance.",
+        type: "WEAPON",
+      },
+      user: USERS.inv,
+    });
+    assert.equal(reg2.status, 201);
+    assert.equal(reg2.body.data.evidence.evidenceNumber, "E-002");
+
+    const regCase2 = await srv.request("POST", `/api/cases/${db._state.case2Id}/evidence`, {
+      body: {
+        title: "Accelerant Swab",
+        description: "Gasoline residue swab.",
+        type: "BIOLOGICAL",
+      },
+      user: USERS.inv,
+    });
+    assert.equal(regCase2.status, 201);
+    assert.equal(regCase2.body.data.evidence.evidenceNumber, "E-001");
+
+    // Duplicate E-001 in Case 1 rejected -> 409
+    const dupEv = await srv.request("POST", `/api/cases/${db._state.caseId}/evidence`, {
+      body: {
+        evidenceNumber: "E-001",
+        description: "Duplicate ID in same case.",
+        type: "PHYSICAL",
+      },
+      user: USERS.inv,
+    });
+    assert.equal(dupEv.status, 409);
 
     // Unassigned user denied view -> 403
     const unassignedView = await srv.request("GET", `/api/evidence/${evId}`, {
@@ -325,52 +451,248 @@ test("Evidence registration, encrypted digital download, hash-chained custody tr
     assert.equal(dlRes.status, 200);
     assert.deepEqual(dlRes.body, digitalBytes);
 
-    // Append 2 custody transfers and verify chain linking
-    const t1 = await srv.request("POST", `/api/evidence/${evId}/chain-of-custody`, {
+    // 3. Non-custodian non-admin CANNOT initiate transfer -> 403
+    const nonCustodianInit = await srv.request("POST", `/api/evidence/${evId}/transfer`, {
+      body: {
+        toUserId: USERS.forensic.id,
+        toLocation: "Lab Bench",
+        reason: "Unauthorized transfer attempt",
+      },
+      user: USERS.custodian,
+    });
+    assert.equal(nonCustodianInit.status, 403);
+
+    // Current custodian (inv) initiates signed transfer -> PENDING (custody has NOT moved yet)
+    const t1Init = await srv.request("POST", `/api/evidence/${evId}/transfer`, {
       body: {
         toUserId: USERS.custodian.id,
         toLocation: "Central Vault Locker B-14",
         reason: "Vault intake",
+        conditionNotes: "Seal #TS-101 intact",
         newStatus: "SECURED",
       },
       user: USERS.inv,
     });
-    assert.equal(t1.status, 201);
-    assert.equal(t1.body.data.transfer.prevHash, GENESIS_HASH);
+    assert.equal(t1Init.status, 201);
+    const t1Id = t1Init.body.data.transfer.id;
+    assert.equal(t1Init.body.data.transfer.status, "PENDING");
+    assert.equal(t1Init.body.data.transfer.prevHash, GENESIS_HASH);
+    assert.ok(t1Init.body.data.transfer.signature, "Initiator must sign transfer");
+    assert.equal(t1Init.body.data.evidence.currentCustodianId, USERS.inv.id);
 
-    const t2 = await srv.request("POST", `/api/evidence/${evId}/chain-of-custody`, {
-      body: {
-        toUserId: USERS.inv.id,
-        toLocation: "Review Room 3",
-        reason: "Case detective inspection",
-        newStatus: "IN_LAB_ANALYSIS",
-      },
+    // Wrong user (initiator or admin) CANNOT accept on behalf of designated receiver -> 403
+    const wrongAccept = await srv.request("POST", `/api/evidence/${evId}/transfers/${t1Id}/accept`, {
+      body: {},
+      user: USERS.admin,
+    });
+    assert.equal(wrongAccept.status, 403);
+
+    // Receiver (custodian) accepts and co-signs -> ACCEPTED, custody moves
+    const t1Accept = await srv.request("POST", `/api/evidence/${evId}/transfers/${t1Id}/accept`, {
+      body: {},
       user: USERS.custodian,
     });
-    assert.equal(t2.status, 201);
-    assert.equal(t2.body.data.transfer.prevHash, t1.body.data.transfer.entryHash);
+    assert.equal(t1Accept.status, 200);
+    assert.equal(t1Accept.body.data.transfer.status, "ACCEPTED");
+    assert.ok(t1Accept.body.data.transfer.receiverSignature, "Receiver must co-sign transfer");
+    assert.equal(t1Accept.body.data.evidence.currentCustodianId, USERS.custodian.id);
+    assert.equal(t1Accept.body.data.evidence.status, "SECURED");
 
-    // Verify intact -> MATCH
-    const verOk = await srv.request("POST", `/api/evidence/${evId}/verify`, {
+    // Admin CAN initiate transfer on behalf of current custodian -> Forensic Officer accepts
+    const t2Init = await srv.request("POST", `/api/evidence/${evId}/transfer`, {
+      body: {
+        toUserId: USERS.forensic.id,
+        toLocation: "Forensics Lab Bench #2",
+        reason: "Lab firmware imaging",
+        newStatus: "IN_LAB_ANALYSIS",
+      },
+      user: USERS.admin,
+    });
+    assert.equal(t2Init.status, 201);
+    const t2Id = t2Init.body.data.transfer.id;
+    assert.equal(t2Init.body.data.transfer.fromUserId, USERS.custodian.id);
+    assert.equal(t2Init.body.data.transfer.prevHash, t1Accept.body.data.transfer.entryHash);
+
+    const t2Accept = await srv.request("POST", `/api/evidence/${evId}/transfers/${t2Id}/accept`, {
+      body: {},
+      user: USERS.forensic,
+    });
+    assert.equal(t2Accept.status, 200);
+    assert.equal(t2Accept.body.data.evidence.currentCustodianId, USERS.forensic.id);
+
+    // 4. Transfers are append-only: no edit/delete endpoints exist
+    const editTr = await srv.request("PUT", `/api/evidence/${evId}/transfers/${t1Id}`, {
+      body: { reason: "Tampered" },
+      user: USERS.admin,
+    });
+    assert.equal(editTr.status, 404);
+    const delTr = await srv.request("DELETE", `/api/evidence/${evId}/transfers/${t1Id}`, {
+      user: USERS.admin,
+    });
+    assert.equal(delTr.status, 404);
+
+    // 5. GET /custody and GET /custody/verify confirm intact continuous chain
+    const custodyRes = await srv.request("GET", `/api/evidence/${evId}/custody`, {
+      user: USERS.auditor,
+    });
+    assert.equal(custodyRes.status, 200);
+    assert.equal(custodyRes.body.data.timeline.length, 2);
+    assert.equal(custodyRes.body.data.chainValid, true);
+    assert.equal(custodyRes.body.data.continuityValid, true);
+
+    const verifyCustodyOk = await srv.request("GET", `/api/evidence/${evId}/custody/verify`, {
+      user: USERS.auditor,
+    });
+    assert.equal(verifyCustodyOk.status, 200);
+    assert.equal(verifyCustodyOk.body.data.valid, true);
+    assert.equal(verifyCustodyOk.body.data.chainValid, true);
+    assert.equal(verifyCustodyOk.body.data.continuityValid, true);
+    assert.equal(verifyCustodyOk.body.data.signaturesValid, true);
+
+    // Audit trail recorded all actions
+    const actions = db._state.auditLogs.map((l) => l.action);
+    assert.ok(actions.includes("EVIDENCE_UPLOADED"));
+    assert.ok(actions.includes("EVIDENCE_TRANSFER_INITIATED"));
+    assert.ok(actions.includes("EVIDENCE_TRANSFER_ACCEPTED"));
+    assert.ok(actions.includes("EVIDENCE_CUSTODY_VIEWED"));
+    assert.ok(actions.includes("EVIDENCE_CUSTODY_VERIFIED"));
+  } finally {
+    await srv.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Custody verification detects hash-chain breaks AND custodian continuity gaps", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "caseguard-ev-gap-"));
+  const storage = new LocalEncryptedStorage({
+    rootDir: tmpDir,
+    encryptionKey: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+  });
+  const db = createEvidenceMockDb();
+  const srv = await startEvidenceServer(db, storage);
+
+  try {
+    // Register physical evidence item (inv is collector & custodian)
+    const reg = await srv.request("POST", `/api/cases/${db._state.caseId}/evidence`, {
+      body: {
+        title: "Seized Encrypted Laptop",
+        description: "Dell Latitude seized from suspect desk.",
+        type: "DIGITAL",
+        collectionLocation: "Office Suite 402",
+        storageLocation: "Intake Locker #1",
+      },
+      user: USERS.inv,
+    });
+    assert.equal(reg.status, 201);
+    const evId = reg.body.data.evidence.id;
+
+    // Transfer 1: inv -> custodian (accepted & signed)
+    const t1Init = await srv.request("POST", `/api/evidence/${evId}/transfer`, {
+      body: { toUserId: USERS.custodian.id, reason: "Vault intake", newStatus: "SECURED" },
+      user: USERS.inv,
+    });
+    const t1Id = t1Init.body.data.transfer.id;
+    await srv.request("POST", `/api/evidence/${evId}/transfers/${t1Id}/accept`, {
+      body: {},
+      user: USERS.custodian,
+    });
+
+    // Transfer 2: custodian -> forensic (accepted & signed)
+    const t2Init = await srv.request("POST", `/api/evidence/${evId}/transfer`, {
+      body: { toUserId: USERS.forensic.id, reason: "Lab acquisition", newStatus: "IN_LAB_ANALYSIS" },
+      user: USERS.custodian,
+    });
+    const t2Id = t2Init.body.data.transfer.id;
+    await srv.request("POST", `/api/evidence/${evId}/transfers/${t2Id}/accept`, {
+      body: {},
+      user: USERS.forensic,
+    });
+
+    // ── Gap Detection Test 1: Gap between Transfer #1 and Transfer #2 ───────────
+    // Inject a transfer #2 where fromUserId != Transfer #1's toUserId (custodian),
+    // even with a valid prevHash + entryHash + ECDSA signatures!
+    const t2Rec = db._state.transfers.find((t) => t.id === t2Id);
+    const originalFrom = t2Rec.fromUserId;
+    const originalEntryHash = t2Rec.entryHash;
+    const originalSig = t2Rec.signature;
+    const originalRecvSig = t2Rec.receiverSignature;
+
+    t2Rec.fromUserId = USERS.admin.id; // GAP: custodian -> (missing link) -> admin -> forensic
+    t2Rec.entryHash = computeTransferEntryHash(t2Rec);
+    t2Rec.signature = signHashWithPrivateKey(t2Rec.entryHash, USERS.admin.encryptedPrivateKey);
+    t2Rec.receiverSignature = signHashWithPrivateKey(
+      t2Rec.entryHash,
+      USERS.forensic.encryptedPrivateKey
+    );
+    t2Rec.initiatedById = USERS.admin.id;
+
+    const gapVerify = await srv.request("GET", `/api/evidence/${evId}/custody/verify`, {
+      user: USERS.auditor,
+    });
+    assert.equal(gapVerify.status, 200);
+    assert.equal(gapVerify.body.data.valid, false);
+    assert.equal(gapVerify.body.data.chainValid, true, "Hashes are intact so this is purely a custodian gap");
+    assert.equal(gapVerify.body.data.continuityValid, false);
+    assert.equal(gapVerify.body.data.gapAtIndex, 1);
+    assert.ok(
+      gapVerify.body.data.anomalies.some((a) => a.type === "CUSTODIAN_GAP"),
+      "Must report CUSTODIAN_GAP anomaly"
+    );
+
+    const gapPostVerify = await srv.request("POST", `/api/evidence/${evId}/verify`, {
       body: {},
       user: USERS.auditor,
     });
-    assert.equal(verOk.status, 200);
-    assert.equal(verOk.body.data.status, "MATCH");
-    assert.equal(verOk.body.data.custodyChainValid, true);
-    assert.equal(verOk.body.data.fileIntegrityValid, true);
+    assert.equal(gapPostVerify.status, 200);
+    assert.equal(gapPostVerify.body.data.status, "MISMATCH");
+    assert.equal(gapPostVerify.body.data.continuityValid, false);
+    assert.ok(db._state.alerts.some((a) => a.type === "CUSTODY_ANOMALY"));
 
-    // Tamper with transfer #1 reason directly in DB -> MISMATCH + Alert
-    db._state.transfers[0].reason = "Altered reason";
-    const verTamper = await srv.request("POST", `/api/evidence/${evId}/verify`, {
+    // Restore Transfer #2
+    t2Rec.fromUserId = originalFrom;
+    t2Rec.entryHash = originalEntryHash;
+    t2Rec.signature = originalSig;
+    t2Rec.receiverSignature = originalRecvSig;
+    t2Rec.initiatedById = USERS.custodian.id;
+
+    // ── Break Detection Test: Tamper with Transfer #1 reason in DB ──────────────
+    const t1Rec = db._state.transfers.find((t) => t.id === t1Id);
+    const origReason = t1Rec.reason;
+    t1Rec.reason = "Altered reason after signing";
+
+    const breakVerify = await srv.request("GET", `/api/evidence/${evId}/custody/verify`, {
+      user: USERS.auditor,
+    });
+    assert.equal(breakVerify.status, 200);
+    assert.equal(breakVerify.body.data.valid, false);
+    assert.equal(breakVerify.body.data.chainValid, false);
+    assert.equal(breakVerify.body.data.brokenAtIndex, 0);
+    assert.ok(
+      breakVerify.body.data.anomalies.some((a) => a.type === "ENTRY_HASH_MISMATCH")
+    );
+
+    const breakPostVerify = await srv.request("POST", `/api/evidence/${evId}/verify`, {
       body: {},
       user: USERS.auditor,
     });
-    assert.equal(verTamper.status, 200);
-    assert.equal(verTamper.body.data.status, "MISMATCH");
-    assert.equal(verTamper.body.data.custodyChainValid, false);
-    assert.equal(db._state.alerts.length, 1);
-    assert.equal(db._state.alerts[0].type, "CHAIN_BREAK");
+    assert.equal(breakPostVerify.status, 200);
+    assert.equal(breakPostVerify.body.data.status, "MISMATCH");
+    assert.ok(db._state.alerts.some((a) => a.type === "CHAIN_BREAK"));
+
+    // Restore Transfer #1 reason & check prevHash link break at index 1
+    t1Rec.reason = origReason;
+    t2Rec.prevHash = GENESIS_HASH;
+    const linkBreak = await srv.request("GET", `/api/evidence/${evId}/custody/verify`, {
+      user: USERS.auditor,
+    });
+    assert.equal(linkBreak.status, 200);
+    assert.equal(linkBreak.body.data.valid, false);
+    assert.equal(linkBreak.body.data.chainValid, false);
+    assert.equal(linkBreak.body.data.brokenAtIndex, 1);
+    assert.ok(linkBreak.body.data.anomalies.some((a) => a.type === "HASH_LINK_BREAK"));
+    assert.ok(
+      db._state.auditLogs.some((l) => l.action === "EVIDENCE_CUSTODY_INVALID")
+    );
   } finally {
     await srv.close();
     await fs.rm(tmpDir, { recursive: true, force: true });

@@ -32,6 +32,10 @@ const {
   createDocumentWithV1,
   sanitizeDocument,
 } = require("../services/documentService");
+const {
+  registerEvidence,
+  sanitizeEvidence,
+} = require("../services/evidenceService");
 
 const CASE_STATUSES = [
   "OPEN",
@@ -135,6 +139,38 @@ const uploadDocMetaSchema = z.object({
     .default(false),
   reason: z.string().trim().max(500).optional(),
 });
+
+const createCaseEvidenceSchema = z.object({
+  evidenceNumber: z.string().trim().min(2).max(60).optional(),
+  title: z.string().trim().min(2).max(200).optional(),
+  description: z.string().trim().min(3, "Description is required.").max(4000),
+  type: z.enum([
+    "PHYSICAL",
+    "DIGITAL",
+    "BIOLOGICAL",
+    "DOCUMENTARY",
+    "TESTIMONIAL",
+    "WEAPON",
+    "CONTRABAND",
+  ]),
+  status: z
+    .enum(["COLLECTED", "SECURED", "IN_LAB_ANALYSIS", "IN_COURT", "RETURNED", "DISPOSED"])
+    .optional(),
+  collectionDate: z.string().trim().optional(),
+  collectionLocation: z.string().trim().max(300).optional().nullable(),
+  storageLocation: z.string().trim().max(300).optional().nullable(),
+  notes: z.string().trim().max(2000).optional().nullable(),
+});
+
+function maybeMultipartUpload(uploadMiddleware) {
+  return (req, res, next) => {
+    const ct = req.headers["content-type"] || "";
+    if (ct.includes("multipart/form-data")) {
+      return uploadMiddleware(req, res, next);
+    }
+    return next();
+  };
+}
 
 const uuidParamSchema = z.string().uuid("Invalid UUID format.");
 
@@ -958,6 +994,73 @@ function createCasesRouter({
 
         return res.success(result, 201);
       } catch (err) {
+        return next(err);
+      }
+    }
+  );
+
+  // ── GET /api/cases/:id/evidence ─────────────────────────────────────────────
+  router.get(
+    "/:id/evidence",
+    requirePermission("evidence:view"),
+    requireCaseAccess,
+    async (req, res, next) => {
+      try {
+        const idCheck = uuidParamSchema.safeParse(req.params.id);
+        if (!idCheck.success) return res.fail(formatZodError(idCheck.error), 400);
+
+        const list = await db.evidence.findMany({
+          where: { caseId: req.params.id },
+          orderBy: { createdAt: "desc" },
+          include: {
+            case: { select: { id: true, caseNumber: true, title: true } },
+            collectedBy: { select: SAFE_ACTOR_SELECT },
+            currentCustodian: { select: SAFE_ACTOR_SELECT },
+            _count: { select: { transfers: true } },
+          },
+        });
+
+        return res.success({ evidence: list.map(sanitizeEvidence) });
+      } catch (err) {
+        return next(err);
+      }
+    }
+  );
+
+  // ── POST /api/cases/:id/evidence ────────────────────────────────────────────
+  router.post(
+    "/:id/evidence",
+    requirePermission("evidence:upload"),
+    requireCaseAccess,
+    maybeMultipartUpload(uploadMiddleware),
+    async (req, res, next) => {
+      try {
+        const idCheck = uuidParamSchema.safeParse(req.params.id);
+        if (!idCheck.success) return res.fail(formatZodError(idCheck.error), 400);
+
+        const parsed = createCaseEvidenceSchema.safeParse(req.body);
+        if (!parsed.success) return res.fail(formatZodError(parsed.error), 400);
+
+        if (parsed.data.collectionDate) {
+          const dt = new Date(parsed.data.collectionDate);
+          if (Number.isNaN(dt.getTime())) {
+            return res.fail("Invalid collectionDate format.", 400);
+          }
+        }
+
+        const evidence = await registerEvidence({
+          db,
+          storage,
+          user: req.user,
+          input: { ...parsed.data, caseId: req.params.id },
+          file: req.file || null,
+          ipAddress: req.ip || null,
+          userAgent: req.headers["user-agent"] || null,
+        });
+
+        return res.success({ evidence }, 201);
+      } catch (err) {
+        if (err.statusCode) return res.fail(err.message, err.statusCode);
         return next(err);
       }
     }

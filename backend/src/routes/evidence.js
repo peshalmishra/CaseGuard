@@ -1,17 +1,26 @@
 /**
- * routes/evidence.js — Evidence & Hash-Chained Custody Routes
+ * routes/evidence.js — Evidence Management & Append-Only Chain-of-Custody Routes
  *
  * Endpoints:
- *   GET    /api/evidence                    — List accessible evidence items (filtered, paginated)
- *   GET    /api/evidence/custodians         — List active users eligible to receive custody
- *   POST   /api/evidence                    — Register new evidence (JSON or multipart with encrypted file)
- *   GET    /api/evidence/:id                — Get evidence details & custody history
- *   PUT    /api/evidence/:id                — Update evidence metadata / storage status
- *   DELETE /api/evidence/:id                — Mark evidence DISPOSED (requires evidence:delete)
- *   POST   /api/evidence/:id/chain-of-custody — Append hash-chained custody transfer
- *   GET    /api/evidence/:id/chain-of-custody — Get custody chain + verification status
- *   POST   /api/evidence/:id/verify         — Verify digital file SHA-256 + custody hash chain
- *   GET    /api/evidence/:id/download       — Decrypt & download attached digital evidence
+ *   GET    /api/evidence                                — List accessible evidence items
+ *   GET    /api/evidence/custodians                     — List active users eligible to receive custody
+ *   POST   /api/evidence                                — Register evidence (auto E-001 per case + optional encrypted file)
+ *   GET    /api/evidence/:id                            — Get evidence details & custody history
+ *   PUT    /api/evidence/:id                            — Update evidence metadata / storage status
+ *   DELETE /api/evidence/:id                            — Mark evidence DISPOSED (requires evidence:delete)
+ *   POST   /api/evidence/:id/transfer                   — Current custodian (or ADMIN) initiates signed transfer (PENDING)
+ *   POST   /api/evidence/:id/transfer/accept            — Designated receiver accepts & co-signs active PENDING transfer
+ *   POST   /api/evidence/:id/transfers/:transferId/accept — Designated receiver accepts & co-signs specific transfer
+ *   POST   /api/evidence/:id/transfer/reject            — Reject/cancel active PENDING transfer
+ *   POST   /api/evidence/:id/transfers/:transferId/reject — Reject/cancel specific PENDING transfer
+ *   GET    /api/evidence/:id/custody                    — Get custody timeline + verification status
+ *   GET    /api/evidence/:id/custody/verify             — Verify chain continuity, gaps, hash links & signatures
+ *   POST   /api/evidence/:id/chain-of-custody           — Alias of POST /transfer
+ *   GET    /api/evidence/:id/chain-of-custody            — Alias of GET /custody
+ *   POST   /api/evidence/:id/verify                     — Full integrity check (digital file + custody chain + alerts)
+ *   GET    /api/evidence/:id/download                   — Decrypt & download attached digital evidence
+ *
+ * Note: EvidenceTransfer records are strictly append-only; no edit or delete endpoints exist.
  */
 
 const express = require("express");
@@ -22,13 +31,18 @@ const { createUploadMiddleware } = require("../middleware/upload");
 const { LocalEncryptedStorage } = require("../services/storage/LocalEncryptedStorage");
 const {
   SAFE_ACTOR_SELECT,
+  SAFE_SIGNER_SELECT,
+  sanitizeTransfer,
   sanitizeEvidence,
   assertCaseAccessForEvidence,
   registerEvidence,
-  transferEvidenceCustody,
+  initiateEvidenceTransfer,
+  acceptEvidenceTransfer,
+  rejectEvidenceTransfer,
+  verifyCustodyAndChain,
   verifyEvidenceIntegrity,
 } = require("../services/evidenceService");
-const { GENESIS_HASH, sha256, computeTransferEntryHash, verifyHashChain } = require("../utils/hash");
+const { sha256 } = require("../utils/hash");
 const { AuditService } = require("../services/auditService");
 
 const EVIDENCE_TYPES = [
@@ -61,10 +75,11 @@ const listQuerySchema = z.object({
 
 const createEvidenceSchema = z.object({
   caseId: z.string().uuid("Valid caseId UUID is required."),
-  evidenceNumber: z.string().trim().min(3).max(60).optional(),
-  title: z.string().trim().min(3, "Title must be at least 3 characters.").max(200),
+  evidenceNumber: z.string().trim().min(2).max(60).optional(),
+  title: z.string().trim().min(2).max(200).optional(),
   description: z.string().trim().min(3, "Description is required.").max(4000),
   type: z.enum(EVIDENCE_TYPES),
+  status: z.enum(EVIDENCE_STATUSES).optional(),
   collectionDate: z.string().trim().optional(),
   collectionLocation: z.string().trim().max(300).optional().nullable(),
   storageLocation: z.string().trim().max(300).optional().nullable(),
@@ -72,8 +87,9 @@ const createEvidenceSchema = z.object({
 });
 
 const updateEvidenceSchema = z.object({
-  title: z.string().trim().min(3).max(200).optional(),
+  title: z.string().trim().min(2).max(200).optional(),
   description: z.string().trim().min(3).max(4000).optional(),
+  type: z.enum(EVIDENCE_TYPES).optional(),
   status: z.enum(EVIDENCE_STATUSES).optional(),
   storageLocation: z.string().trim().max(300).optional().nullable(),
   notes: z.string().trim().max(2000).optional().nullable(),
@@ -87,7 +103,22 @@ const transferSchema = z.object({
   newStatus: z.enum(EVIDENCE_STATUSES).optional(),
 });
 
+const acceptTransferSchema = z
+  .object({
+    transferId: z.string().uuid("Invalid transferId UUID.").optional(),
+    conditionNotes: z.string().trim().max(500).optional().nullable(),
+  })
+  .optional();
+
+const rejectTransferSchema = z
+  .object({
+    transferId: z.string().uuid("Invalid transferId UUID.").optional(),
+    reason: z.string().trim().max(500).optional().nullable(),
+  })
+  .optional();
+
 const uuidParamSchema = z.string().uuid("Invalid evidence ID UUID.");
+const transferIdParamSchema = z.string().uuid("Invalid transfer ID UUID.");
 
 function formatZodError(error) {
   return error.issues.map((issue) => issue.message).join(" ");
@@ -98,12 +129,19 @@ function buildEvidenceScopeWhere(user) {
     return {};
   }
   return {
-    case: {
-      OR: [
-        { createdById: user.id },
-        { assignments: { some: { userId: user.id, removedAt: null } } },
-      ],
-    },
+    OR: [
+      { currentCustodianId: user.id },
+      { collectedById: user.id },
+      { transfers: { some: { toUserId: user.id, status: "PENDING" } } },
+      {
+        case: {
+          OR: [
+            { createdById: user.id },
+            { assignments: { some: { userId: user.id, removedAt: null } } },
+          ],
+        },
+      },
+    ],
   };
 }
 
@@ -164,6 +202,15 @@ function createEvidenceRouter({
             case: { select: { id: true, caseNumber: true, title: true } },
             collectedBy: { select: SAFE_ACTOR_SELECT },
             currentCustodian: { select: SAFE_ACTOR_SELECT },
+            transfers: {
+              orderBy: { transferredAt: "desc" },
+              take: 5,
+              include: {
+                fromUser: { select: SAFE_ACTOR_SELECT },
+                toUser: { select: SAFE_ACTOR_SELECT },
+                initiatedBy: { select: SAFE_ACTOR_SELECT },
+              },
+            },
             _count: { select: { transfers: true } },
           },
         }),
@@ -230,6 +277,7 @@ function createEvidenceRouter({
 
         return res.success({ evidence }, 201);
       } catch (err) {
+        if (err.statusCode) return res.fail(err.message, err.statusCode);
         return next(err);
       }
     }
@@ -250,8 +298,9 @@ function createEvidenceRouter({
           transfers: {
             orderBy: { transferredAt: "asc" },
             include: {
-              fromUser: { select: SAFE_ACTOR_SELECT },
-              toUser: { select: SAFE_ACTOR_SELECT },
+              fromUser: { select: SAFE_SIGNER_SELECT },
+              toUser: { select: SAFE_SIGNER_SELECT },
+              initiatedBy: { select: SAFE_SIGNER_SELECT },
             },
           },
         },
@@ -261,10 +310,13 @@ function createEvidenceRouter({
 
       const allowed = await assertCaseAccessForEvidence(db, req.user, ev.caseId, {
         isAuditorAllowed: true,
+        evidence: ev,
       });
       if (!allowed) {
         return res.fail("You do not have access to this evidence item's case.", 403);
       }
+
+      const custodyVerification = verifyCustodyAndChain(ev, ev.transfers || []);
 
       await AuditService.log(
         "EVIDENCE_VIEWED",
@@ -276,7 +328,10 @@ function createEvidenceRouter({
         { db }
       );
 
-      return res.success({ evidence: sanitizeEvidence(ev) });
+      return res.success({
+        evidence: sanitizeEvidence(ev),
+        custodyVerification,
+      });
     } catch (err) {
       return next(err);
     }
@@ -368,94 +423,266 @@ function createEvidenceRouter({
     }
   });
 
-  // ── POST /api/evidence/:id/chain-of-custody ─────────────────────────────────
+  // ── Initiate Signed Custody Transfer (POST /transfer & /chain-of-custody) ────
+  async function handleInitiateTransfer(req, res, next) {
+    try {
+      const idCheck = uuidParamSchema.safeParse(req.params.id);
+      if (!idCheck.success) return res.fail(formatZodError(idCheck.error), 400);
+
+      const parsed = transferSchema.safeParse(req.body);
+      if (!parsed.success) return res.fail(formatZodError(parsed.error), 400);
+
+      const existing = await db.evidence.findUnique({ where: { id: req.params.id } });
+      if (!existing) return res.fail("Evidence item not found.", 404);
+
+      const allowed = await assertCaseAccessForEvidence(db, req.user, existing.caseId, {
+        evidence: existing,
+      });
+      if (!allowed) {
+        return res.fail("You do not have access to this evidence item's case.", 403);
+      }
+
+      const recipient = await db.user.findUnique({
+        where: { id: parsed.data.toUserId },
+        select: { ...SAFE_ACTOR_SELECT, isActive: true },
+      });
+      if (!recipient || !recipient.isActive) {
+        return res.fail("Recipient custodian user not found or inactive.", 404);
+      }
+
+      const result = await initiateEvidenceTransfer({
+        db,
+        evidence: existing,
+        user: req.user,
+        toUser: recipient,
+        input: parsed.data,
+        ipAddress: req.ip || null,
+        userAgent: req.headers["user-agent"] || null,
+      });
+
+      return res.success(result, 201);
+    } catch (err) {
+      if (err.statusCode) return res.fail(err.message, err.statusCode);
+      return next(err);
+    }
+  }
+
+  router.post("/:id/transfer", requirePermission("evidence:transfer"), handleInitiateTransfer);
   router.post(
     "/:id/chain-of-custody",
     requirePermission("evidence:transfer"),
-    async (req, res, next) => {
-      try {
-        const idCheck = uuidParamSchema.safeParse(req.params.id);
-        if (!idCheck.success) return res.fail(formatZodError(idCheck.error), 400);
-
-        const parsed = transferSchema.safeParse(req.body);
-        if (!parsed.success) return res.fail(formatZodError(parsed.error), 400);
-
-        const existing = await db.evidence.findUnique({ where: { id: req.params.id } });
-        if (!existing) return res.fail("Evidence item not found.", 404);
-
-        const allowed = await assertCaseAccessForEvidence(db, req.user, existing.caseId);
-        if (!allowed) {
-          return res.fail("You do not have access to this evidence item's case.", 403);
-        }
-
-        const recipient = await db.user.findUnique({
-          where: { id: parsed.data.toUserId },
-          select: { ...SAFE_ACTOR_SELECT, isActive: true },
-        });
-        if (!recipient || !recipient.isActive) {
-          return res.fail("Recipient custodian user not found or inactive.", 404);
-        }
-
-        const result = await transferEvidenceCustody({
-          db,
-          evidence: existing,
-          user: req.user,
-          toUser: recipient,
-          input: parsed.data,
-          ipAddress: req.ip || null,
-          userAgent: req.headers["user-agent"] || null,
-        });
-
-        return res.success(result, 201);
-      } catch (err) {
-        return next(err);
-      }
-    }
+    handleInitiateTransfer
   );
 
-  // ── GET /api/evidence/:id/chain-of-custody ──────────────────────────────────
+  // ── Receiver Accepts & Co-Signs Custody Transfer ────────────────────────────
+  async function handleAcceptTransfer(req, res, next) {
+    try {
+      const idCheck = uuidParamSchema.safeParse(req.params.id);
+      if (!idCheck.success) return res.fail(formatZodError(idCheck.error), 400);
+
+      if (req.params.transferId) {
+        const tidCheck = transferIdParamSchema.safeParse(req.params.transferId);
+        if (!tidCheck.success) return res.fail(formatZodError(tidCheck.error), 400);
+      }
+
+      const parsed = acceptTransferSchema.safeParse(req.body);
+      if (!parsed.success) return res.fail(formatZodError(parsed.error), 400);
+
+      const existing = await db.evidence.findUnique({ where: { id: req.params.id } });
+      if (!existing) return res.fail("Evidence item not found.", 404);
+
+      const result = await acceptEvidenceTransfer({
+        db,
+        evidence: existing,
+        transferId: req.params.transferId || parsed.data?.transferId || null,
+        user: req.user,
+        conditionNotes: parsed.data?.conditionNotes || null,
+        ipAddress: req.ip || null,
+        userAgent: req.headers["user-agent"] || null,
+      });
+
+      return res.success(result);
+    } catch (err) {
+      if (err.statusCode) return res.fail(err.message, err.statusCode);
+      return next(err);
+    }
+  }
+
+  router.post("/:id/transfer/accept", requirePermission("evidence:view"), handleAcceptTransfer);
+  router.post(
+    "/:id/transfers/:transferId/accept",
+    requirePermission("evidence:view"),
+    handleAcceptTransfer
+  );
+
+  // ── Reject / Cancel Pending Custody Transfer ────────────────────────────────
+  async function handleRejectTransfer(req, res, next) {
+    try {
+      const idCheck = uuidParamSchema.safeParse(req.params.id);
+      if (!idCheck.success) return res.fail(formatZodError(idCheck.error), 400);
+
+      if (req.params.transferId) {
+        const tidCheck = transferIdParamSchema.safeParse(req.params.transferId);
+        if (!tidCheck.success) return res.fail(formatZodError(tidCheck.error), 400);
+      }
+
+      const parsed = rejectTransferSchema.safeParse(req.body);
+      if (!parsed.success) return res.fail(formatZodError(parsed.error), 400);
+
+      const existing = await db.evidence.findUnique({ where: { id: req.params.id } });
+      if (!existing) return res.fail("Evidence item not found.", 404);
+
+      const result = await rejectEvidenceTransfer({
+        db,
+        evidence: existing,
+        transferId: req.params.transferId || parsed.data?.transferId || null,
+        user: req.user,
+        reason: parsed.data?.reason || null,
+        ipAddress: req.ip || null,
+        userAgent: req.headers["user-agent"] || null,
+      });
+
+      return res.success(result);
+    } catch (err) {
+      if (err.statusCode) return res.fail(err.message, err.statusCode);
+      return next(err);
+    }
+  }
+
+  router.post("/:id/transfer/reject", requirePermission("evidence:view"), handleRejectTransfer);
+  router.post(
+    "/:id/transfers/:transferId/reject",
+    requirePermission("evidence:view"),
+    handleRejectTransfer
+  );
+
+  // ── Custody Timeline (GET /custody & GET /chain-of-custody) ─────────────────
+  async function handleGetCustody(req, res, next) {
+    try {
+      const idCheck = uuidParamSchema.safeParse(req.params.id);
+      if (!idCheck.success) return res.fail(formatZodError(idCheck.error), 400);
+
+      const existing = await db.evidence.findUnique({
+        where: { id: req.params.id },
+        include: {
+          collectedBy: { select: SAFE_ACTOR_SELECT },
+          currentCustodian: { select: SAFE_ACTOR_SELECT },
+        },
+      });
+      if (!existing) return res.fail("Evidence item not found.", 404);
+
+      const allowed = await assertCaseAccessForEvidence(db, req.user, existing.caseId, {
+        isAuditorAllowed: true,
+        evidence: existing,
+      });
+      if (!allowed) {
+        return res.fail("You do not have access to this evidence item's case.", 403);
+      }
+
+      const rawTransfers = await db.evidenceTransfer.findMany({
+        where: { evidenceId: existing.id },
+        orderBy: { transferredAt: "asc" },
+        include: {
+          fromUser: { select: SAFE_SIGNER_SELECT },
+          toUser: { select: SAFE_SIGNER_SELECT },
+          initiatedBy: { select: SAFE_SIGNER_SELECT },
+        },
+      });
+
+      const verification = verifyCustodyAndChain(existing, rawTransfers);
+      const transfers = rawTransfers.map(sanitizeTransfer);
+      const pendingTransfer = transfers.find((t) => t.status === "PENDING") || null;
+
+      await AuditService.log(
+        "EVIDENCE_CUSTODY_VIEWED",
+        req.user,
+        { type: "EVIDENCE", id: existing.id, caseId: existing.caseId },
+        { evidenceNumber: existing.evidenceNumber, transferCount: transfers.length },
+        req.ip || null,
+        req.headers["user-agent"] || null,
+        { db }
+      );
+
+      return res.success({
+        evidenceId: existing.id,
+        evidenceNumber: existing.evidenceNumber,
+        collectedBy: existing.collectedBy || null,
+        collectionDate: existing.collectionDate,
+        collectionLocation: existing.collectionLocation || null,
+        currentCustodian: existing.currentCustodian || null,
+        storageLocation: existing.storageLocation || null,
+        pendingTransfer,
+        chain: transfers,
+        timeline: transfers,
+        chainValid: verification.valid,
+        continuityValid: verification.continuityValid,
+        signaturesValid: verification.signaturesValid,
+        brokenAtIndex: verification.brokenAtIndex,
+        gapAtIndex: verification.gapAtIndex,
+        anomalies: verification.anomalies,
+        verification,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  }
+
+  router.get("/:id/custody", requirePermission("evidence:view"), handleGetCustody);
+  router.get("/:id/chain-of-custody", requirePermission("evidence:view"), handleGetCustody);
+
+  // ── GET /api/evidence/:id/custody/verify ────────────────────────────────────
   router.get(
-    "/:id/chain-of-custody",
+    "/:id/custody/verify",
     requirePermission("evidence:view"),
     async (req, res, next) => {
       try {
         const idCheck = uuidParamSchema.safeParse(req.params.id);
         if (!idCheck.success) return res.fail(formatZodError(idCheck.error), 400);
 
-        const existing = await db.evidence.findUnique({
-          where: { id: req.params.id },
-          select: { id: true, evidenceNumber: true, caseId: true },
-        });
+        const existing = await db.evidence.findUnique({ where: { id: req.params.id } });
         if (!existing) return res.fail("Evidence item not found.", 404);
 
         const allowed = await assertCaseAccessForEvidence(db, req.user, existing.caseId, {
           isAuditorAllowed: true,
+          evidence: existing,
         });
         if (!allowed) {
           return res.fail("You do not have access to this evidence item's case.", 403);
         }
 
-        const chain = await db.evidenceTransfer.findMany({
+        const rawTransfers = await db.evidenceTransfer.findMany({
           where: { evidenceId: existing.id },
           orderBy: { transferredAt: "asc" },
           include: {
-            fromUser: { select: SAFE_ACTOR_SELECT },
-            toUser: { select: SAFE_ACTOR_SELECT },
+            fromUser: { select: SAFE_SIGNER_SELECT },
+            toUser: { select: SAFE_SIGNER_SELECT },
+            initiatedBy: { select: SAFE_SIGNER_SELECT },
           },
         });
 
-        const verification = verifyHashChain(chain, computeTransferEntryHash, {
-          prevField: "prevHash",
-          hashField: "entryHash",
-          genesisPrev: GENESIS_HASH,
-        });
+        const result = verifyCustodyAndChain(existing, rawTransfers);
+
+        await AuditService.log(
+          result.valid ? "EVIDENCE_CUSTODY_VERIFIED" : "EVIDENCE_CUSTODY_INVALID",
+          req.user,
+          { type: "EVIDENCE", id: existing.id, caseId: existing.caseId },
+          {
+            evidenceNumber: existing.evidenceNumber,
+            valid: result.valid,
+            chainValid: result.chainValid,
+            continuityValid: result.continuityValid,
+            signaturesValid: result.signaturesValid,
+            anomalies: result.anomalies,
+          },
+          req.ip || null,
+          req.headers["user-agent"] || null,
+          { db }
+        );
 
         return res.success({
           evidenceId: existing.id,
           evidenceNumber: existing.evidenceNumber,
-          chain,
-          chainValid: verification.valid,
-          brokenAtIndex: verification.brokenAtIndex,
+          ...result,
         });
       } catch (err) {
         return next(err);

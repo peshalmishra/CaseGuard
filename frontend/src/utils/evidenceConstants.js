@@ -36,3 +36,10 @@ export async function downloadEvidenceFile(evidenceId, fallbackName = "evidence"
   a.remove();
   window.URL.revokeObjectURL(url);
 }
+
+export function formatEvidenceBytes(bytes) {
+  if (!bytes && bytes !== 0) return "—";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}

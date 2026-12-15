@@ -70,6 +70,12 @@ enum EvidenceStatus {
   DISPOSED
 }
 
+enum TransferStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+}
+
 enum RelationshipEntityType {
   CASE
   DOCUMENT
@@ -162,6 +168,7 @@ model User {
   custodianEvidence    Evidence[]             @relation("EvidenceCustodian")
   transfersFrom        EvidenceTransfer[]     @relation("TransferFromUser")
   transfersTo          EvidenceTransfer[]     @relation("TransferToUser")
+  initiatedTransfers   EvidenceTransfer[]     @relation("TransferInitiator")
   createdRelationships EvidenceRelationship[] @relation("RelationshipAuthor")
   signatures           DigitalSignature[]
   auditLogs            AuditLog[]
@@ -285,7 +292,7 @@ model DocumentVersion {
 // ─── Evidence ─────────────────────────────────────────────────────────────────
 model Evidence {
   id                 String         @id @default(uuid())
-  evidenceNumber     String         @unique
+  evidenceNumber     String
   title              String
   description        String
   type               EvidenceType
@@ -313,6 +320,7 @@ model Evidence {
   currentCustodian User?              @relation("EvidenceCustodian", fields: [currentCustodianId], references: [id])
   transfers        EvidenceTransfer[]
 
+  @@unique([caseId, evidenceNumber])
   @@index([caseId])
   @@index([status])
   @@index([type])
@@ -324,27 +332,35 @@ model Evidence {
 
 // ─── EvidenceTransfer ─────────────────────────────────────────────────────────
 model EvidenceTransfer {
-  id               String   @id @default(uuid())
-  evidenceId       String
-  fromUserId       String
-  toUserId         String
-  fromLocation     String?
-  toLocation       String?
-  reason           String
-  conditionNotes   String?
-  prevHash         String?
-  entryHash        String
-  blockchainTxHash String?
-  transferredAt    DateTime @default(now())
+  id                String          @id @default(uuid())
+  evidenceId        String
+  fromUserId        String
+  toUserId          String
+  initiatedById     String?
+  status            TransferStatus  @default(ACCEPTED)
+  newStatus         EvidenceStatus?
+  fromLocation      String?
+  toLocation        String?
+  reason            String
+  conditionNotes    String?
+  prevHash          String?
+  entryHash         String
+  signature         String?
+  receiverSignature String?
+  blockchainTxHash  String?
+  transferredAt     DateTime        @default(now())
+  acceptedAt        DateTime?
 
   // Relations
-  evidence Evidence @relation(fields: [evidenceId], references: [id], onDelete: Cascade)
-  fromUser User     @relation("TransferFromUser", fields: [fromUserId], references: [id])
-  toUser   User     @relation("TransferToUser", fields: [toUserId], references: [id])
+  evidence    Evidence @relation(fields: [evidenceId], references: [id], onDelete: Cascade)
+  fromUser    User     @relation("TransferFromUser", fields: [fromUserId], references: [id])
+  toUser      User     @relation("TransferToUser", fields: [toUserId], references: [id])
+  initiatedBy User?    @relation("TransferInitiator", fields: [initiatedById], references: [id])
 
   @@index([evidenceId, transferredAt])
   @@index([fromUserId])
   @@index([toUserId])
+  @@index([status])
   @@index([entryHash])
   @@map("evidence_transfers")
 }

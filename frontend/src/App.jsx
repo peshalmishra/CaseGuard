@@ -6,6 +6,7 @@ import Cases from "./pages/Cases";
 import CaseDetail from "./pages/CaseDetail";
 import Documents from "./pages/Documents";
 import Evidence from "./pages/Evidence";
+import EvidenceDetail from "./pages/EvidenceDetail";
 import Search from "./pages/Search";
 import Audit from "./pages/Audit";
 import Users from "./pages/Users";
@@ -86,6 +87,14 @@ function App() {
           element={
             <ProtectedRoute permission="evidence:view">
               <Evidence />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="evidence/:id"
+          element={
+            <ProtectedRoute permission="evidence:view">
+              <EvidenceDetail />
             </ProtectedRoute>
           }
         />

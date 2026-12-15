@@ -14,6 +14,7 @@ const INITIAL_FORM = {
   title: "",
   evidenceNumber: "",
   type: "PHYSICAL",
+  collectionDate: "",
   collectionLocation: "",
   storageLocation: "",
   description: "",
@@ -96,6 +97,7 @@ export default function Evidence() {
         fd.append("type", form.type);
         fd.append("description", form.description);
         if (form.evidenceNumber.trim()) fd.append("evidenceNumber", form.evidenceNumber.trim());
+        if (form.collectionDate) fd.append("collectionDate", new Date(form.collectionDate).toISOString());
         if (form.collectionLocation.trim()) fd.append("collectionLocation", form.collectionLocation.trim());
         if (form.storageLocation.trim()) fd.append("storageLocation", form.storageLocation.trim());
         if (form.notes.trim()) fd.append("notes", form.notes.trim());
@@ -110,6 +112,7 @@ export default function Evidence() {
           type: form.type,
           description: form.description,
           ...(form.evidenceNumber.trim() ? { evidenceNumber: form.evidenceNumber.trim() } : {}),
+          ...(form.collectionDate ? { collectionDate: new Date(form.collectionDate).toISOString() } : {}),
           ...(form.collectionLocation.trim() ? { collectionLocation: form.collectionLocation.trim() } : {}),
           ...(form.storageLocation.trim() ? { storageLocation: form.storageLocation.trim() } : {}),
           ...(form.notes.trim() ? { notes: form.notes.trim() } : {}),
@@ -233,11 +236,19 @@ export default function Evidence() {
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-mono px-2 py-0.5 rounded bg-navy-500 text-white">
+                      <Link
+                        to={`/evidence/${ev.id}`}
+                        className="text-xs font-mono px-2 py-0.5 rounded bg-navy-500 text-white hover:bg-navy-600"
+                      >
                         {ev.evidenceNumber}
-                      </span>
+                      </Link>
                       <span className={`badge ${typeMeta.badge}`}>{typeMeta.label}</span>
                       <span className={`badge ${statusMeta.badge}`}>{statusMeta.label}</span>
+                      {ev.pendingTransfer && (
+                        <span className="badge bg-amber-100 text-amber-800 border border-amber-300 font-semibold">
+                          Pending Acceptance
+                        </span>
+                      )}
                       {verification && (
                         <span
                           className={`badge font-bold ${
@@ -249,7 +260,12 @@ export default function Evidence() {
                           {verification.status === "MATCH" ? "VERIFIED" : "TAMPERED"}
                         </span>
                       )}
-                      <h3 className="text-base font-bold text-gray-900">{ev.title}</h3>
+                      <Link
+                        to={`/evidence/${ev.id}`}
+                        className="text-base font-bold text-gray-900 hover:text-navy-600"
+                      >
+                        {ev.title}
+                      </Link>
                     </div>
 
                     <p className="text-xs text-gray-600">{ev.description}</p>
@@ -289,6 +305,12 @@ export default function Evidence() {
                         Download File
                       </button>
                     )}
+                    <Link
+                      to={`/evidence/${ev.id}`}
+                      className="btn-secondary text-xs py-1.5 px-3"
+                    >
+                      View Detail
+                    </Link>
                     <button
                       type="button"
                       onClick={() => setDrawerEvidence(ev)}
@@ -382,10 +404,26 @@ export default function Evidence() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <input
                   type="text"
-                  placeholder="Evidence # (auto if blank)"
+                  placeholder="Auto (e.g. E-001 per case)"
                   value={form.evidenceNumber}
                   onChange={(e) => setForm({ ...form, evidenceNumber: e.target.value })}
                   className="w-full rounded-lg border-gray-300 text-sm font-mono"
+                />
+                <input
+                  type="datetime-local"
+                  value={form.collectionDate}
+                  onChange={(e) => setForm({ ...form, collectionDate: e.target.value })}
+                  className="w-full rounded-lg border-gray-300 text-sm"
+                  title="Collection Date/Time"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  placeholder="Collection Location"
+                  value={form.collectionLocation}
+                  onChange={(e) => setForm({ ...form, collectionLocation: e.target.value })}
+                  className="w-full rounded-lg border-gray-300 text-sm"
                 />
                 <input
                   type="text"
@@ -395,13 +433,6 @@ export default function Evidence() {
                   className="w-full rounded-lg border-gray-300 text-sm"
                 />
               </div>
-              <input
-                type="text"
-                placeholder="Collection Location"
-                value={form.collectionLocation}
-                onChange={(e) => setForm({ ...form, collectionLocation: e.target.value })}
-                className="w-full rounded-lg border-gray-300 text-sm"
-              />
               <textarea
                 rows={2}
                 required

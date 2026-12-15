@@ -218,10 +218,13 @@ router.get("/:id", authenticate, async (req, res, next) => {
 
 ## Evidence & Chain-of-Custody Endpoints
 
-- `GET /api/evidence` — Filtered, paginated list of accessible evidence items.
-- `POST /api/evidence` — Register physical (JSON) or digital (multipart encrypted via `StorageService`) evidence with SHA-256 hashing.
-- `GET /api/evidence/:id` / `PUT /api/evidence/:id` / `DELETE /api/evidence/:id` — Read, update, or mark `DISPOSED`.
-- `POST /api/evidence/:id/chain-of-custody` — Append a hash-chained `EvidenceTransfer` (`prevHash` → `entryHash`) and update `currentCustodianId`.
-- `GET /api/evidence/:id/chain-of-custody` — Retrieve custody history and chain verification status.
-- `POST /api/evidence/:id/verify` — Verify custody transfer hash chain and optional encrypted digital file integrity (`MATCH` / `MISMATCH`).
+- `GET /api/cases/:id/evidence` / `GET /api/evidence` — Filtered, paginated list of accessible evidence items.
+- `POST /api/cases/:id/evidence` / `POST /api/evidence` — Register physical (JSON) or digital (multipart encrypted via `StorageService`) evidence with per-case `E-001` ID and SHA-256 hashing.
+- `GET /api/evidence/:id` / `PUT /api/evidence/:id` / `DELETE /api/evidence/:id` — Read, update metadata, or mark `DISPOSED`.
+- `POST /api/evidence/:id/transfer` (alias `/chain-of-custody`) — Current custodian (or `ADMIN`) initiates and ECDSA-signs a `PENDING` append-only `EvidenceTransfer` (`prevHash` → `entryHash`). Transfers have no edit or delete endpoints.
+- `POST /api/evidence/:id/transfers/:transferId/accept` (alias `/transfer/accept`) — Designated receiver accepts and co-signs custody handoff, updating `currentCustodianId` and `storageLocation`.
+- `POST /api/evidence/:id/transfers/:transferId/reject` (alias `/transfer/reject`) — Reject/cancel a pending transfer without deleting its record.
+- `GET /api/evidence/:id/custody` (alias `/chain-of-custody`) — Retrieve chronological custody timeline and continuity/signature status.
+- `GET /api/evidence/:id/custody/verify` — Verify hash chain continuity, ECDSA P-256 transfer signatures, and detect custodian gaps (collector/previous custodian mismatch).
+- `POST /api/evidence/:id/verify` — Verify custody transfer chain, continuity, signatures, and optional encrypted digital file integrity (`MATCH` / `MISMATCH`, creating alerts on failure).
 - `GET /api/evidence/:id/download` — Decrypt and stream digital evidence file after integrity verification.
