@@ -2,13 +2,15 @@
  * routes/documents.js — Secure Document Management Routes
  *
  * Endpoints:
- *   GET    /api/documents              — List accessible documents (filtered, paginated)
- *   GET    /api/documents/:id          — Get document metadata + versions
- *   PUT    /api/documents/:id          — Update document metadata
- *   POST   /api/documents/:id/versions — Upload a new immutable DocumentVersion
- *   GET    /api/documents/:id/versions — List version history
- *   GET    /api/documents/:id/download — Decrypt & stream file (verifies integrity first)
- *   POST   /api/documents/:id/verify   — Re-hash stored file & return MATCH / MISMATCH
+ *   GET    /api/documents                              — List accessible documents (filtered, paginated)
+ *   GET    /api/documents/:id                          — Get document metadata + versions
+ *   PUT    /api/documents/:id                          — Update document metadata
+ *   POST   /api/documents/:id/versions                 — Upload a new immutable DocumentVersion
+ *   GET    /api/documents/:id/versions                 — List version history & signatures
+ *   POST   /api/documents/:id/versions/:v/sign         — Sign version SHA-256 hash with ECDSA P-256
+ *   GET    /api/documents/:id/versions/:v/verify-signature — Re-verify ECDSA P-256 signatures
+ *   GET    /api/documents/:id/download                 — Decrypt & stream file (verifies integrity first)
+ *   POST   /api/documents/:id/verify                   — Re-hash stored file & verify signatures (MATCH / MISMATCH)
  */
 
 const express = require("express");
@@ -19,10 +21,13 @@ const { createUploadMiddleware } = require("../middleware/upload");
 const { LocalEncryptedStorage } = require("../services/storage/LocalEncryptedStorage");
 const {
   SAFE_ACTOR_SELECT,
+  SAFE_SIGNER_SELECT,
   sanitizeDocument,
   sanitizeVersion,
   assertCaseAccessForDocument,
   appendDocumentVersion,
+  signDocumentVersion,
+  verifyVersionSignaturesAction,
   verifyDocumentIntegrity,
 } = require("../services/documentService");
 const { sha256 } = require("../utils/hash");
@@ -70,6 +75,7 @@ const verifyBodySchema = z
   .optional();
 
 const uuidParamSchema = z.string().uuid("Invalid document ID UUID.");
+const versionParamSchema = z.coerce.number().int().min(1, "Invalid version number.");
 
 function formatZodError(error) {
   return error.issues.map((issue) => issue.message).join(" ");
@@ -138,7 +144,13 @@ function createDocumentsRouter({
             versions: {
               orderBy: { versionNumber: "desc" },
               take: 1,
-              include: { author: { select: SAFE_ACTOR_SELECT } },
+              include: {
+                author: { select: SAFE_ACTOR_SELECT },
+                signatures: {
+                  include: { signer: { select: SAFE_SIGNER_SELECT } },
+                  orderBy: { signedAt: "asc" },
+                },
+              },
             },
           },
         }),
@@ -170,7 +182,13 @@ function createDocumentsRouter({
           case: { select: { id: true, caseNumber: true, title: true } },
           versions: {
             orderBy: { versionNumber: "desc" },
-            include: { author: { select: SAFE_ACTOR_SELECT } },
+            include: {
+              author: { select: SAFE_ACTOR_SELECT },
+              signatures: {
+                include: { signer: { select: SAFE_SIGNER_SELECT } },
+                orderBy: { signedAt: "asc" },
+              },
+            },
           },
         },
       });
@@ -315,7 +333,13 @@ function createDocumentsRouter({
       const versions = await db.documentVersion.findMany({
         where: { documentId: existing.id },
         orderBy: { versionNumber: "desc" },
-        include: { author: { select: SAFE_ACTOR_SELECT } },
+        include: {
+          author: { select: SAFE_ACTOR_SELECT },
+          signatures: {
+            include: { signer: { select: SAFE_SIGNER_SELECT } },
+            orderBy: { signedAt: "asc" },
+          },
+        },
       });
 
       await recordAuditLog(db, {
@@ -338,6 +362,99 @@ function createDocumentsRouter({
       return next(err);
     }
   });
+
+  // ── POST /api/documents/:id/versions/:v/sign ────────────────────────────────
+  router.post(
+    "/:id/versions/:v/sign",
+    requirePermission("document:sign"),
+    async (req, res, next) => {
+      try {
+        const idCheck = uuidParamSchema.safeParse(req.params.id);
+        const verCheck = versionParamSchema.safeParse(req.params.v);
+        if (!idCheck.success || !verCheck.success) {
+          const msg = !idCheck.success
+            ? formatZodError(idCheck.error)
+            : formatZodError(verCheck.error);
+          return res.fail(msg, 400);
+        }
+
+        const doc = await db.document.findUnique({ where: { id: idCheck.data } });
+        if (!doc) return res.fail("Document not found.", 404);
+
+        const allowed = await assertCaseAccessForDocument(db, req.user, doc.caseId);
+        if (!allowed) {
+          return res.fail("You do not have access to this document's case.", 403);
+        }
+
+        const version = await db.documentVersion.findFirst({
+          where: { documentId: doc.id, versionNumber: verCheck.data },
+        });
+        if (!version) return res.fail("Requested document version not found.", 404);
+
+        const result = await signDocumentVersion({
+          db,
+          document: doc,
+          version,
+          user: req.user,
+          ipAddress: req.ip || null,
+          userAgent: req.headers["user-agent"] || null,
+        });
+
+        return res.success(result, 201);
+      } catch (err) {
+        if (err.statusCode) {
+          return res.fail(err.message, err.statusCode);
+        }
+        return next(err);
+      }
+    }
+  );
+
+  // ── GET /api/documents/:id/versions/:v/verify-signature ─────────────────────
+  router.get(
+    "/:id/versions/:v/verify-signature",
+    requirePermission("document:view"),
+    async (req, res, next) => {
+      try {
+        const idCheck = uuidParamSchema.safeParse(req.params.id);
+        const verCheck = versionParamSchema.safeParse(req.params.v);
+        if (!idCheck.success || !verCheck.success) {
+          const msg = !idCheck.success
+            ? formatZodError(idCheck.error)
+            : formatZodError(verCheck.error);
+          return res.fail(msg, 400);
+        }
+
+        const doc = await db.document.findUnique({ where: { id: idCheck.data } });
+        if (!doc) return res.fail("Document not found.", 404);
+
+        const allowed = await assertCaseAccessForDocument(db, req.user, doc.caseId, {
+          isAuditorAllowed: true,
+        });
+        if (!allowed) {
+          return res.fail("You do not have access to this document's case.", 403);
+        }
+
+        const version = await db.documentVersion.findFirst({
+          where: { documentId: doc.id, versionNumber: verCheck.data },
+        });
+        if (!version) return res.fail("Requested document version not found.", 404);
+
+        const result = await verifyVersionSignaturesAction({
+          db,
+          document: doc,
+          version,
+          user: req.user,
+          ipAddress: req.ip || null,
+          userAgent: req.headers["user-agent"] || null,
+        });
+
+        return res.success(result);
+      } catch (err) {
+        return next(err);
+      }
+    }
+  );
 
   // ── GET /api/documents/:id/download ─────────────────────────────────────────
   router.get("/:id/download", requirePermission("document:view"), async (req, res, next) => {

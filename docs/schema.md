@@ -23,8 +23,8 @@ This document describes the PostgreSQL schema implemented in [`backend/prisma/sc
 | `isActive` | `Boolean` | default `true` | Soft account disable flag |
 | `mfaEnabled` | `Boolean` | default `false` | Whether TOTP MFA is enabled |
 | `mfaSecret` | `String` | nullable | Encrypted MFA secret (never returned) |
-| `publicKey` | `String` | nullable | Ed25519 SPKI PEM public key for signature verification |
-| `encryptedPrivateKey` | `String` | nullable | AES-256-GCM encrypted Ed25519 private key (never logged or returned) |
+| `publicKey` | `String` | nullable | ECDSA P-256 (`prime256v1`) SPKI PEM public key for signature verification |
+| `encryptedPrivateKey` | `String` | nullable | AES-256-GCM encrypted ECDSA P-256 PKCS8 private key wrapped with server key (prototype tradeoff; never logged or returned) |
 | `failedLoginAttempts` | `Int` | default `0` | Consecutive failed login attempts counter |
 | `lockedUntil` | `DateTime` | nullable | Account lockout expiration timestamp |
 | `lastLoginAt` | `DateTime` | nullable | Timestamp of last successful login |
@@ -278,8 +278,8 @@ Graph edges visualized via React Flow.
 | `documentVersionId` | `String` | FK → `document_versions.id`, nullable | Optional typed relation when signing a `DocumentVersion` |
 | `signerId` | `String` | FK → `users.id`, NOT NULL | Signing user |
 | `payloadHash` | `String` | NOT NULL | SHA-256 hash of signed payload |
-| `signature` | `String` | NOT NULL | Cryptographic signature (hex/base64) |
-| `algorithm` | `String` | default `"Ed25519"` | Signing algorithm |
+| `signature` | `String` | NOT NULL | Base64 DER ECDSA signature over `payloadHash` |
+| `algorithm` | `String` | default `"Ed25519"` (records use `"ECDSA-P256"`) | Signing algorithm (`ECDSA-P256` via Node `crypto` `prime256v1` / SHA-256) |
 | `signedAt` | `DateTime` | default `now()` | Signature timestamp |
 
 **Indexes**: `[entityType, entityId]`, `signerId`, `documentVersionId`

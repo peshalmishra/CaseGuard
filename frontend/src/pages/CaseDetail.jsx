@@ -525,6 +525,16 @@ export default function CaseDetail() {
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className={`badge ${typeMeta.badge}`}>{typeMeta.label}</span>
                           <p className="text-sm font-semibold text-gray-900">{doc.title}</p>
+                          {latest?.signaturesStatus === "VALID" && (
+                            <span className="badge bg-emerald-100 text-emerald-800 font-semibold">
+                              Signed · Valid
+                            </span>
+                          )}
+                          {latest?.signaturesStatus === "INVALID" && (
+                            <span className="badge bg-red-100 text-red-800 font-semibold">
+                              Signature Invalid
+                            </span>
+                          )}
                           {verResult && (
                             <span
                               className={`badge font-bold ${

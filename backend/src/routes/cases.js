@@ -28,6 +28,7 @@ const { recordAuditLog } = require("../utils/audit");
 const { createUploadMiddleware } = require("../middleware/upload");
 const { LocalEncryptedStorage } = require("../services/storage/LocalEncryptedStorage");
 const {
+  SAFE_SIGNER_SELECT,
   createDocumentWithV1,
   sanitizeDocument,
 } = require("../services/documentService");
@@ -380,6 +381,10 @@ function createCasesRouter({
                   size: true,
                   mimeType: true,
                   createdAt: true,
+                  signatures: {
+                    include: { signer: { select: SAFE_SIGNER_SELECT } },
+                    orderBy: { signedAt: "asc" },
+                  },
                 },
               },
             },
@@ -413,6 +418,9 @@ function createCasesRouter({
       return res.success({
         case: {
           ...found,
+          ...(Array.isArray(found.documents)
+            ? { documents: found.documents.map(sanitizeDocument) }
+            : {}),
           statusLabel: CASE_STATUS_LABELS[found.status] || found.status,
           allowedTransitions: getAllowedTransitions(found.status),
         },
@@ -899,7 +907,13 @@ function createCasesRouter({
             versions: {
               orderBy: { versionNumber: "desc" },
               take: 1,
-              include: { author: { select: SAFE_ACTOR_SELECT } },
+              include: {
+                author: { select: SAFE_ACTOR_SELECT },
+                signatures: {
+                  include: { signer: { select: SAFE_SIGNER_SELECT } },
+                  orderBy: { signedAt: "asc" },
+                },
+              },
             },
           },
         });
@@ -967,6 +981,12 @@ function formatAuditDescription(log) {
       return `Removed participant (${m.roleOnCase || "MEMBER"}) from case`;
     case "CASE_ARCHIVED":
       return `Case archived from ${m.previousStatus || "active"} state`;
+    case "DOCUMENT_SIGNED":
+      return `Digitally signed v${m.versionNumber || "?"} (${m.algorithm || "ECDSA-P256"})`;
+    case "DOCUMENT_SIGNATURE_VERIFIED":
+      return `Verified signatures on v${m.versionNumber || "?"} (${m.status || "VALID"})`;
+    case "DOCUMENT_SIGNATURE_INVALID":
+      return `Detected invalid signature on v${m.versionNumber || "?"}`;
     default:
       return `${log.entityType} ${log.action.toLowerCase().replace(/_/g, " ")}`;
   }

@@ -116,7 +116,7 @@ Auth endpoints:
 
 User Administration endpoints (`ADMIN` only):
 - `GET /api/users` — Filtered, paginated list of users (`SAFE_USER_SELECT`).
-- `POST /api/users` — Create user with bcrypt-hashed password and Ed25519 keypair.
+- `POST /api/users` — Create user with bcrypt-hashed password and ECDSA P-256 (`prime256v1`) keypair.
 - `GET /api/users/:id` / `PUT /api/users/:id` — Read or edit user profile, role, and active status.
 - `PATCH /api/users/:id/status` / `DELETE /api/users/:id` — Deactivate or reactivate user (revokes sessions on deactivation).
 - `POST /api/users/:id/reset-password` — Admin-initiated password reset (revokes active sessions and clears lockout).
@@ -200,9 +200,11 @@ router.get("/:id", authenticate, async (req, res, next) => {
 - `GET /api/cases/:id/documents` / `GET /api/documents` — List accessible documents (`?caseId=`, `?documentType=`, `?q=`).
 - `GET /api/documents/:id` / `PUT /api/documents/:id` — Read or update document metadata.
 - `POST /api/documents/:id/versions` — Multipart upload appending immutable version `N+1` with `previousHash = vN.sha256` and required `reason`.
-- `GET /api/documents/:id/versions` — List immutable version history.
+- `GET /api/documents/:id/versions` — List immutable version history and evaluated digital signatures.
+- `POST /api/documents/:id/versions/:v/sign` — Sign version `v`'s SHA-256 hash using the authenticated user's decrypted ECDSA P-256 private key (`document:sign`), storing a `DigitalSignature` record and appending a `DOCUMENT_SIGNED` audit log.
+- `GET /api/documents/:id/versions/:v/verify-signature` — Re-verify stored `DigitalSignature` record(s) against version `v`'s `sha256` and each signer's `publicKey`, appending a `DOCUMENT_SIGNATURE_VERIFIED` or `DOCUMENT_SIGNATURE_INVALID` audit log.
 - `GET /api/documents/:id/download` — Decrypt stored file (verifies integrity before streaming; optional `?version=N`).
-- `POST /api/documents/:id/verify` — Re-hashes stored decrypted file(s) and verifies version hash chain, returning `MATCH` or `MISMATCH` with details.
+- `POST /api/documents/:id/verify` — Re-hashes stored decrypted file(s), verifies version hash chain, and re-verifies ECDSA P-256 digital signatures, returning `MATCH` or `MISMATCH` with details.
 - `POST /api/documents/:id/share` — Records an audited document sharing event (`document:share`).
 
 ---

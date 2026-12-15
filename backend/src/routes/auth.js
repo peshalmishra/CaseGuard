@@ -48,6 +48,7 @@ const {
   decryptMfaSecret,
 } = require("../utils/totp");
 const { sha256 } = require("../utils/hash");
+const { generateEncryptedKeyPair, isEcdsaP256KeyPair } = require("../utils/keys");
 const { AuditService } = require("../services/auditService");
 
 const loginSchema = z.object({
@@ -141,6 +142,9 @@ async function issueAuthenticatedSession({
     now.getTime() + env.JWT_REFRESH_EXPIRES_IN_DAYS * 24 * 60 * 60 * 1000
   );
 
+  const needsKeyPair = !isEcdsaP256KeyPair(user.publicKey, user.encryptedPrivateKey);
+  const provisionedKeys = needsKeyPair ? generateEncryptedKeyPair() : null;
+
   const { updatedUser, session } = await db.$transaction(async (tx) => {
     const updated = await tx.user.update({
       where: { id: user.id },
@@ -148,6 +152,12 @@ async function issueAuthenticatedSession({
         failedLoginAttempts: 0,
         lockedUntil: null,
         lastLoginAt: now,
+        ...(provisionedKeys
+          ? {
+              publicKey: provisionedKeys.publicKey,
+              encryptedPrivateKey: provisionedKeys.encryptedPrivateKey,
+            }
+          : {}),
       },
     });
 

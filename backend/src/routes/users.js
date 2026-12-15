@@ -3,7 +3,7 @@
  *
  * Endpoints:
  *   GET    /api/users                    — List users (filtered, paginated, safe fields only)
- *   POST   /api/users                    — Create user with bcrypt hash + Ed25519 keypair
+ *   POST   /api/users                    — Create user with bcrypt hash + ECDSA P-256 keypair
  *   GET    /api/users/:id                — Get single user (safe fields only)
  *   PUT    /api/users/:id                — Edit user profile, role, or active status
  *   PATCH  /api/users/:id/status         — Activate or deactivate user (revokes sessions on deactivate)

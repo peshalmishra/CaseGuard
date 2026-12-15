@@ -37,7 +37,12 @@ const {
   computeAuditEntryHash,
   computeTransferEntryHash,
 } = require("../src/utils/hash");
-const { generateEncryptedKeyPair } = require("../src/utils/keys");
+const {
+  KEY_ALGORITHM,
+  generateEncryptedKeyPair,
+  isEcdsaP256KeyPair,
+  signHashWithPrivateKey,
+} = require("../src/utils/keys");
 
 const prisma = new PrismaClient();
 
@@ -108,7 +113,7 @@ async function main() {
     );
   }
 
-  const wrappingSecret = process.env.JWT_SECRET || "caseguard-dev-seed-key-wrap";
+  const wrappingSecret = process.env.JWT_SECRET || "dev_secret_CHANGE_ME";
   const passwordHash = await bcrypt.hash(demoPassword, 10);
 
   // 1. Seed 8 demo users (one per role)
@@ -116,6 +121,14 @@ async function main() {
   for (const spec of DEMO_USERS) {
     const existing = await prisma.user.findUnique({ where: { email: spec.email } });
     if (existing) {
+      const needsKeyPair = !isEcdsaP256KeyPair(
+        existing.publicKey,
+        existing.encryptedPrivateKey,
+        wrappingSecret
+      );
+      const provisionedKeys = needsKeyPair
+        ? generateEncryptedKeyPair(wrappingSecret)
+        : null;
       usersByRole[spec.role] = await prisma.user.update({
         where: { id: existing.id },
         data: {
@@ -125,6 +138,12 @@ async function main() {
           department: spec.department,
           passwordHash,
           isActive: true,
+          ...(provisionedKeys
+            ? {
+                publicKey: provisionedKeys.publicKey,
+                encryptedPrivateKey: provisionedKeys.encryptedPrivateKey,
+              }
+            : {}),
         },
       });
     } else {
@@ -420,8 +439,12 @@ async function main() {
           documentVersionId: doc1V2.id,
           signerId: forensic.id,
           payloadHash: doc1V2Hash,
-          signature: sha256(`seed:sig:${forensic.id}:${doc1V2Hash}`),
-          algorithm: "Ed25519",
+          signature: signHashWithPrivateKey(
+            doc1V2Hash,
+            forensic.encryptedPrivateKey,
+            wrappingSecret
+          ),
+          algorithm: KEY_ALGORITHM,
         },
       });
 

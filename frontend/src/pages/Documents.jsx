@@ -11,7 +11,7 @@ import {
 } from "../utils/documentConstants";
 
 export default function Documents() {
-  const { can } = useAuth();
+  const { user, can } = useAuth();
 
   const [documents, setDocuments] = useState([]);
   const [total, setTotal] = useState(0);
@@ -26,6 +26,7 @@ export default function Documents() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [drawerDoc, setDrawerDoc] = useState(null);
   const [verifyingId, setVerifyingId] = useState(null);
+  const [signingId, setSigningId] = useState(null);
   const [verifyResults, setVerifyResults] = useState({});
 
   const fetchDocuments = useCallback(async () => {
@@ -61,6 +62,19 @@ export default function Documents() {
       setError(err.response?.data?.error || "Failed to verify document integrity.");
     } finally {
       setVerifyingId(null);
+    }
+  };
+
+  const handleSign = async (doc) => {
+    setSigningId(doc.id);
+    setError("");
+    try {
+      await api.post(`/documents/${doc.id}/versions/${doc.currentVersion}/sign`, {});
+      await fetchDocuments();
+    } catch (err) {
+      setError(err.response?.data?.error || "Failed to digitally sign document.");
+    } finally {
+      setSigningId(null);
     }
   };
 
@@ -151,6 +165,10 @@ export default function Documents() {
             const typeMeta = DOCUMENT_TYPE_META[doc.documentType] || DOCUMENT_TYPE_META.OTHER;
             const latest = doc.versions?.[0];
             const verification = verifyResults[doc.id];
+            const latestSigs = latest?.signatures || [];
+            const alreadySigned = Boolean(
+              user && latestSigs.some((s) => s.signerId === user.id)
+            );
 
             return (
               <div key={doc.id} className="card card-hover space-y-3">
@@ -163,6 +181,16 @@ export default function Documents() {
                       </span>
                       {doc.isConfidential && (
                         <span className="badge bg-red-100 text-red-700">Confidential</span>
+                      )}
+                      {latest?.signaturesStatus === "VALID" && (
+                        <span className="badge bg-emerald-100 text-emerald-800 border border-emerald-300 font-semibold">
+                          Signed · Valid ({latest.signatureCount})
+                        </span>
+                      )}
+                      {latest?.signaturesStatus === "INVALID" && (
+                        <span className="badge bg-red-100 text-red-800 border border-red-300 font-semibold">
+                          Signature Invalid
+                        </span>
                       )}
                       {verification && (
                         <span
@@ -215,6 +243,20 @@ export default function Documents() {
                     >
                       Versions ({doc.currentVersion})
                     </button>
+                    {can("document:sign") && (
+                      <button
+                        type="button"
+                        onClick={() => handleSign(doc)}
+                        disabled={signingId === doc.id || alreadySigned}
+                        className="btn-secondary text-xs py-1.5 px-3 border-accent-300 text-navy-700 disabled:opacity-50"
+                      >
+                        {signingId === doc.id
+                          ? "Signing..."
+                          : alreadySigned
+                          ? "Signed"
+                          : "Sign Document"}
+                      </button>
+                    )}
                     {can("document:verify") && (
                       <button
                         type="button"

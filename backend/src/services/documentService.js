@@ -1,13 +1,20 @@
 /**
- * services/documentService.js — Core Document Management & Integrity Logic
+ * services/documentService.js — Core Document Management, Integrity & Digital Signatures
  *
  * Handles encrypted storage, SHA-256 hashing, immutable version chaining,
- * decryption with RBAC/case access checks, and tamper detection.
+ * ECDSA P-256 digital signatures, decryption with RBAC/case access checks,
+ * and tamper detection.
  */
 
 const crypto = require("crypto");
 const { sha256 } = require("../utils/hash");
 const { recordAuditLog } = require("../utils/audit");
+const {
+  KEY_ALGORITHM,
+  isEcdsaP256KeyPair,
+  signHashWithPrivateKey,
+  verifySignatureWithPublicKey,
+} = require("../utils/keys");
 
 const SAFE_ACTOR_SELECT = {
   id: true,
@@ -17,8 +24,97 @@ const SAFE_ACTOR_SELECT = {
   badgeNumber: true,
 };
 
+const SAFE_SIGNER_SELECT = {
+  ...SAFE_ACTOR_SELECT,
+  publicKey: true,
+};
+
+function sanitizeSigner(signer) {
+  if (!signer) return null;
+  return {
+    id: signer.id,
+    name: signer.name,
+    email: signer.email,
+    role: signer.role,
+    badgeNumber: signer.badgeNumber || null,
+  };
+}
+
+/**
+ * Re-verify a single DigitalSignature row against the current version SHA-256 hash
+ * and the signer's plaintext ECDSA P-256 public key.
+ */
+function verifySignatureRecord(versionSha256, sigRecord) {
+  let valid = false;
+  let reason = "ECDSA P-256 signature matches version SHA-256 hash and signer public key.";
+
+  if (!sigRecord) {
+    return null;
+  }
+
+  if (sigRecord.payloadHash !== versionSha256) {
+    reason = "Version SHA-256 hash does not match the signed payload hash.";
+  } else if (sigRecord.algorithm !== KEY_ALGORITHM) {
+    reason = `Unsupported or mismatched signature algorithm (${sigRecord.algorithm}); expected ${KEY_ALGORITHM}.`;
+  } else if (!sigRecord.signer?.publicKey) {
+    reason = "Signer public key is missing.";
+  } else if (
+    verifySignatureWithPublicKey(
+      versionSha256,
+      sigRecord.signature,
+      sigRecord.signer.publicKey
+    )
+  ) {
+    valid = true;
+  } else {
+    reason = "ECDSA P-256 signature verification failed for signer public key or hash.";
+  }
+
+  return {
+    id: sigRecord.id,
+    entityType: sigRecord.entityType,
+    entityId: sigRecord.entityId,
+    documentVersionId: sigRecord.documentVersionId || null,
+    signerId: sigRecord.signerId,
+    signer: sanitizeSigner(sigRecord.signer),
+    payloadHash: sigRecord.payloadHash,
+    signature: sigRecord.signature,
+    algorithm: sigRecord.algorithm,
+    signedAt: sigRecord.signedAt,
+    valid,
+    status: valid ? "VALID" : "INVALID",
+    reason,
+  };
+}
+
+function evaluateVersionSignatures(versionSha256, rawSignatures = []) {
+  const signatures = Array.isArray(rawSignatures)
+    ? rawSignatures.map((sig) => verifySignatureRecord(versionSha256, sig)).filter(Boolean)
+    : [];
+
+  const signatureCount = signatures.length;
+  const validCount = signatures.filter((s) => s.valid).length;
+  const invalidCount = signatureCount - validCount;
+  const signaturesStatus =
+    signatureCount === 0 ? "UNSIGNED" : invalidCount === 0 ? "VALID" : "INVALID";
+
+  return {
+    signatureCount,
+    validCount,
+    invalidCount,
+    signaturesStatus,
+    allValid: signatureCount > 0 && invalidCount === 0,
+    noInvalid: invalidCount === 0,
+    signatures,
+  };
+}
+
 function sanitizeVersion(ver) {
   if (!ver) return null;
+  const sigEval = Array.isArray(ver.signatures)
+    ? evaluateVersionSignatures(ver.sha256, ver.signatures)
+    : null;
+
   return {
     id: ver.id,
     documentId: ver.documentId,
@@ -33,6 +129,13 @@ function sanitizeVersion(ver) {
     originalFilename: ver.originalFilename || null,
     blockchainTxHash: ver.blockchainTxHash || null,
     createdAt: ver.createdAt,
+    ...(sigEval
+      ? {
+          signatureCount: sigEval.signatureCount,
+          signaturesStatus: sigEval.signaturesStatus,
+          signatures: sigEval.signatures,
+        }
+      : {}),
   };
 }
 
@@ -160,8 +263,8 @@ async function createDocumentWithV1({
     });
 
     return {
-      document: sanitizeDocument({ ...result.doc, versions: [result.version] }),
-      version: sanitizeVersion(result.version),
+      document: sanitizeDocument({ ...result.doc, versions: [{ ...result.version, signatures: [] }] }),
+      version: sanitizeVersion({ ...result.version, signatures: [] }),
     };
   } catch (err) {
     await storage.delete(storagePath).catch(() => {});
@@ -245,7 +348,7 @@ async function appendDocumentVersion({
 
     return {
       document: sanitizeDocument(result.doc),
-      version: sanitizeVersion(result.version),
+      version: sanitizeVersion({ ...result.version, signatures: [] }),
     };
   } catch (err) {
     await storage.delete(storagePath).catch(() => {});
@@ -254,8 +357,166 @@ async function appendDocumentVersion({
 }
 
 /**
+ * Sign a specific DocumentVersion's SHA-256 hash using the authenticated user's
+ * decrypted ECDSA P-256 private key, persist a DigitalSignature, and audit-log.
+ */
+async function signDocumentVersion({
+  db,
+  document,
+  version,
+  user,
+  ipAddress = null,
+  userAgent = null,
+}) {
+  const signerRecord = await db.user.findUnique({
+    where: { id: user.id },
+    select: {
+      ...SAFE_ACTOR_SELECT,
+      isActive: true,
+      publicKey: true,
+      encryptedPrivateKey: true,
+    },
+  });
+
+  if (!signerRecord || !signerRecord.isActive) {
+    const err = new Error("Signer account not found or inactive.");
+    err.statusCode = 403;
+    throw err;
+  }
+
+  if (!isEcdsaP256KeyPair(signerRecord.publicKey, signerRecord.encryptedPrivateKey)) {
+    const err = new Error(
+      "ECDSA P-256 signing keypair is not provisioned for this user. Please log in again."
+    );
+    err.statusCode = 422;
+    throw err;
+  }
+
+  const existingSignature = await db.digitalSignature.findFirst({
+    where: {
+      documentVersionId: version.id,
+      signerId: signerRecord.id,
+    },
+  });
+
+  if (existingSignature) {
+    const err = new Error("You have already signed this document version.");
+    err.statusCode = 409;
+    throw err;
+  }
+
+  const signatureValue = signHashWithPrivateKey(
+    version.sha256,
+    signerRecord.encryptedPrivateKey
+  );
+
+  const created = await db.$transaction(async (tx) => {
+    const sig = await tx.digitalSignature.create({
+      data: {
+        entityType: "DOCUMENT_VERSION",
+        entityId: version.id,
+        documentVersionId: version.id,
+        signerId: signerRecord.id,
+        payloadHash: version.sha256,
+        signature: signatureValue,
+        algorithm: KEY_ALGORITHM,
+      },
+      include: {
+        signer: { select: SAFE_SIGNER_SELECT },
+      },
+    });
+
+    await recordAuditLog(tx, {
+      action: "DOCUMENT_SIGNED",
+      entityType: "DOCUMENT",
+      entityId: document.id,
+      userId: signerRecord.id,
+      caseId: document.caseId,
+      metadata: {
+        documentId: document.id,
+        documentVersionId: version.id,
+        versionNumber: version.versionNumber,
+        signatureId: sig.id,
+        algorithm: KEY_ALGORITHM,
+        payloadHash: version.sha256,
+      },
+      ipAddress,
+      userAgent,
+    });
+
+    return sig;
+  });
+
+  return {
+    documentId: document.id,
+    versionId: version.id,
+    versionNumber: version.versionNumber,
+    signature: verifySignatureRecord(version.sha256, created),
+  };
+}
+
+/**
+ * Re-verify all stored digital signatures on a DocumentVersion and audit-log the check.
+ */
+async function verifyVersionSignaturesAction({
+  db,
+  document,
+  version,
+  user,
+  ipAddress = null,
+  userAgent = null,
+}) {
+  const rawSignatures = db.digitalSignature
+    ? await db.digitalSignature.findMany({
+        where: { documentVersionId: version.id },
+        include: { signer: { select: SAFE_SIGNER_SELECT } },
+        orderBy: { signedAt: "asc" },
+      })
+    : version.signatures || [];
+
+  const evalResult = evaluateVersionSignatures(version.sha256, rawSignatures);
+
+  await recordAuditLog(db, {
+    action:
+      evalResult.signaturesStatus === "INVALID"
+        ? "DOCUMENT_SIGNATURE_INVALID"
+        : "DOCUMENT_SIGNATURE_VERIFIED",
+    entityType: "DOCUMENT",
+    entityId: document.id,
+    userId: user.id,
+    caseId: document.caseId,
+    metadata: {
+      documentId: document.id,
+      documentVersionId: version.id,
+      versionNumber: version.versionNumber,
+      status: evalResult.signaturesStatus,
+      valid: evalResult.allValid,
+      signatureCount: evalResult.signatureCount,
+      invalidCount: evalResult.invalidCount,
+    },
+    ipAddress,
+    userAgent,
+  });
+
+  return {
+    documentId: document.id,
+    versionId: version.id,
+    versionNumber: version.versionNumber,
+    payloadHash: version.sha256,
+    algorithm: KEY_ALGORITHM,
+    valid: evalResult.allValid,
+    status: evalResult.signaturesStatus,
+    signatureCount: evalResult.signatureCount,
+    validCount: evalResult.validCount,
+    invalidCount: evalResult.invalidCount,
+    signatures: evalResult.signatures,
+  };
+}
+
+/**
  * Verify integrity of a document's version(s) by decrypting stored files,
- * re-computing SHA-256, and validating previousHash chaining across versions.
+ * re-computing SHA-256, validating previousHash chaining across versions,
+ * and re-verifying all stored ECDSA P-256 digital signatures.
  */
 async function verifyDocumentIntegrity({
   db,
@@ -269,6 +530,12 @@ async function verifyDocumentIntegrity({
   const allVersions = await db.documentVersion.findMany({
     where: { documentId: document.id },
     orderBy: { versionNumber: "asc" },
+    include: {
+      signatures: {
+        include: { signer: { select: SAFE_SIGNER_SELECT } },
+        orderBy: { signedAt: "asc" },
+      },
+    },
   });
 
   if (allVersions.length === 0) {
@@ -280,6 +547,10 @@ async function verifyDocumentIntegrity({
       recordedHash: null,
       computedHash: null,
       chainValid: false,
+      signaturesValid: false,
+      signaturesStatus: "UNSIGNED",
+      signatureCount: 0,
+      signatures: [],
       details: "No document versions found.",
       versions: [],
     };
@@ -296,9 +567,24 @@ async function verifyDocumentIntegrity({
       chainValid = false;
     }
 
+    const rawSignatures = Array.isArray(ver.signatures)
+      ? ver.signatures
+      : db.digitalSignature
+      ? await db.digitalSignature.findMany({
+          where: { documentVersionId: ver.id },
+          include: { signer: { select: SAFE_SIGNER_SELECT } },
+          orderBy: { signedAt: "asc" },
+        })
+      : [];
+
+    const sigEval = evaluateVersionSignatures(ver.sha256, rawSignatures);
+
     let computedHash = null;
     let fileStatus = "MATCH";
-    let reason = "Decrypted file SHA-256 matches recorded hash.";
+    let reason =
+      sigEval.signatureCount > 0
+        ? "Decrypted file SHA-256 matches recorded hash and ECDSA P-256 signature(s) are valid."
+        : "Decrypted file SHA-256 matches recorded hash.";
 
     try {
       const plaintext = await storage.get(ver.storagePath, {
@@ -313,6 +599,11 @@ async function verifyDocumentIntegrity({
       } else if (!prevLinkValid) {
         fileStatus = "MISMATCH";
         reason = "Version previousHash chain link does not match prior version SHA-256.";
+      } else if (sigEval.invalidCount > 0) {
+        fileStatus = "MISMATCH";
+        reason =
+          sigEval.signatures.find((s) => !s.valid)?.reason ||
+          "ECDSA P-256 digital signature verification failed.";
       }
     } catch (err) {
       fileStatus = "MISMATCH";
@@ -330,6 +621,10 @@ async function verifyDocumentIntegrity({
       computedHash,
       previousHash: ver.previousHash || null,
       prevLinkValid,
+      signaturesStatus: sigEval.signaturesStatus,
+      signaturesValid: sigEval.noInvalid,
+      signatureCount: sigEval.signatureCount,
+      signatures: sigEval.signatures,
       details: reason,
     });
   }
@@ -338,10 +633,15 @@ async function verifyDocumentIntegrity({
     ? versionResults.find((v) => v.versionNumber === versionNumber)
     : versionResults[versionResults.length - 1];
 
+  const overallSignaturesValid = versionNumber
+    ? Boolean(targetResult?.signaturesValid)
+    : versionResults.every((v) => v.signaturesValid);
+
   const overallMatch =
     Boolean(targetResult) &&
     targetResult.status === "MATCH" &&
     chainValid &&
+    overallSignaturesValid &&
     (versionNumber ? true : versionResults.every((v) => v.status === "MATCH"));
 
   const overallStatus = overallMatch ? "MATCH" : "MISMATCH";
@@ -359,6 +659,9 @@ async function verifyDocumentIntegrity({
         recordedHash: targetResult?.recordedHash || null,
         computedHash: targetResult?.computedHash || null,
         chainValid,
+        signaturesValid: overallSignaturesValid,
+        signaturesStatus: targetResult?.signaturesStatus || "UNSIGNED",
+        signatureCount: targetResult?.signatureCount || 0,
       },
       ipAddress,
       userAgent,
@@ -381,7 +684,9 @@ async function verifyDocumentIntegrity({
             recordedHash: targetResult?.recordedHash || null,
             computedHash: targetResult?.computedHash || null,
             chainValid,
-            reason: targetResult?.details || "Hash or chain mismatch detected.",
+            signaturesValid: overallSignaturesValid,
+            signaturesStatus: targetResult?.signaturesStatus || "UNSIGNED",
+            reason: targetResult?.details || "Hash, chain, or signature mismatch detected.",
           },
         },
       });
@@ -396,6 +701,10 @@ async function verifyDocumentIntegrity({
     recordedHash: targetResult?.recordedHash || null,
     computedHash: targetResult?.computedHash || null,
     chainValid,
+    signaturesValid: overallSignaturesValid,
+    signaturesStatus: targetResult?.signaturesStatus || "UNSIGNED",
+    signatureCount: targetResult?.signatureCount || 0,
+    signatures: targetResult?.signatures || [],
     details: targetResult?.details || "Verification completed.",
     versions: versionResults,
   };
@@ -403,10 +712,15 @@ async function verifyDocumentIntegrity({
 
 module.exports = {
   SAFE_ACTOR_SELECT,
+  SAFE_SIGNER_SELECT,
+  verifySignatureRecord,
+  evaluateVersionSignatures,
   sanitizeVersion,
   sanitizeDocument,
   assertCaseAccessForDocument,
   createDocumentWithV1,
   appendDocumentVersion,
+  signDocumentVersion,
+  verifyVersionSignaturesAction,
   verifyDocumentIntegrity,
 };
