@@ -7,8 +7,9 @@
  */
 
 const crypto = require("crypto");
-const { sha256 } = require("../utils/hash");
+const { sha256, canonicalJson } = require("../utils/hash");
 const { recordAuditLog } = require("../utils/audit");
+const { PostgresLedger } = require("./ledger/PostgresLedger");
 const {
   KEY_ALGORITHM,
   isEcdsaP256KeyPair,
@@ -241,6 +242,34 @@ async function createDocumentWithV1({
         },
       });
 
+      if (tx.ledgerBlock) {
+        const ledger = new PostgresLedger({ db });
+        const block = await ledger.anchor(
+          {
+            entityType: "DOCUMENT_VERSION",
+            entityId: version.id,
+            action: "DOCUMENT_VERSION_ANCHORED",
+            dataHash: version.sha256,
+            metadata: {
+              documentId: doc.id,
+              caseId,
+              versionNumber: 1,
+              title: doc.title,
+              documentType: doc.documentType,
+            },
+            signer: user.id,
+          },
+          { tx }
+        );
+        version.blockchainTxHash = block.blockHash;
+        if (typeof tx.documentVersion.update === "function") {
+          await tx.documentVersion.update({
+            where: { id: version.id },
+            data: { blockchainTxHash: block.blockHash },
+          });
+        }
+      }
+
       await recordAuditLog(tx, {
         action: "DOCUMENT_UPLOADED",
         entityType: "DOCUMENT",
@@ -317,6 +346,34 @@ async function appendDocumentVersion({
           author: { select: SAFE_ACTOR_SELECT },
         },
       });
+
+      if (tx.ledgerBlock) {
+        const ledger = new PostgresLedger({ db });
+        const block = await ledger.anchor(
+          {
+            entityType: "DOCUMENT_VERSION",
+            entityId: version.id,
+            action: "DOCUMENT_VERSION_ANCHORED",
+            dataHash: version.sha256,
+            metadata: {
+              documentId: document.id,
+              caseId: document.caseId,
+              versionNumber: nextVersionNumber,
+              previousHash,
+              reason,
+            },
+            signer: user.id,
+          },
+          { tx }
+        );
+        version.blockchainTxHash = block.blockHash;
+        if (typeof tx.documentVersion.update === "function") {
+          await tx.documentVersion.update({
+            where: { id: version.id },
+            data: { blockchainTxHash: block.blockHash },
+          });
+        }
+      }
 
       const updatedDoc = await tx.document.update({
         where: { id: document.id },
@@ -425,6 +482,38 @@ async function signDocumentVersion({
         signer: { select: SAFE_SIGNER_SELECT },
       },
     });
+
+    if (tx.ledgerBlock) {
+      const ledger = new PostgresLedger({ db });
+      const sigDataHash = sha256(
+        canonicalJson({
+          signatureId: sig.id,
+          documentId: document.id,
+          documentVersionId: version.id,
+          payloadHash: version.sha256,
+          signature: sig.signature,
+          signerId: signerRecord.id,
+        })
+      );
+      await ledger.anchor(
+        {
+          entityType: "DIGITAL_SIGNATURE",
+          entityId: sig.id,
+          action: "DOCUMENT_VERSION_SIGNED",
+          dataHash: sigDataHash,
+          metadata: {
+            documentId: document.id,
+            documentVersionId: version.id,
+            versionNumber: version.versionNumber,
+            caseId: document.caseId,
+            payloadHash: version.sha256,
+            algorithm: KEY_ALGORITHM,
+          },
+          signer: signerRecord.id,
+        },
+        { tx }
+      );
+    }
 
     await recordAuditLog(tx, {
       action: "DOCUMENT_SIGNED",

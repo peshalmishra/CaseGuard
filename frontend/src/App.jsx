@@ -9,6 +9,7 @@ import Evidence from "./pages/Evidence";
 import EvidenceDetail from "./pages/EvidenceDetail";
 import Search from "./pages/Search";
 import Audit from "./pages/Audit";
+import Ledger from "./pages/Ledger";
 import Users from "./pages/Users";
 import SecuritySettings from "./pages/SecuritySettings";
 import { useAuth } from "./context/AuthContext";
@@ -111,6 +112,14 @@ function App() {
           element={
             <ProtectedRoute roles={["AUDITOR", "ADMIN"]}>
               <Audit />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="ledger"
+          element={
+            <ProtectedRoute permission="ledger:verify">
+              <Ledger />
             </ProtectedRoute>
           }
         />

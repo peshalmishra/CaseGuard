@@ -63,20 +63,27 @@ function computeBlockHash({
   entityId,
   action,
   payloadHash,
+  metadataHash = undefined,
   previousHash,
   anchoredAt,
+  signer = undefined,
 }) {
-  return sha256(
-    canonicalJson({
-      blockIndex,
-      entityType,
-      entityId,
-      action,
-      payloadHash,
-      previousHash: previousHash || GENESIS_HASH,
-      anchoredAt: anchoredAt instanceof Date ? anchoredAt.toISOString() : anchoredAt,
-    })
-  );
+  const canonicalPayload = {
+    blockIndex,
+    entityType,
+    entityId,
+    action,
+    payloadHash,
+    previousHash: previousHash || GENESIS_HASH,
+    anchoredAt: anchoredAt instanceof Date ? anchoredAt.toISOString() : anchoredAt,
+  };
+  if (metadataHash !== undefined && metadataHash !== null) {
+    canonicalPayload.metadataHash = metadataHash;
+  }
+  if (signer !== undefined && signer !== null) {
+    canonicalPayload.signer = signer;
+  }
+  return sha256(canonicalJson(canonicalPayload));
 }
 
 /**

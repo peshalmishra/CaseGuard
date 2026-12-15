@@ -305,9 +305,11 @@ Append-only hash-linked ledger table behind `LedgerService` (`anchor()` / `verif
 | `entityType` | `LedgerEntityType` | NOT NULL | Anchored entity type |
 | `entityId` | `String` | NOT NULL | Anchored entity UUID |
 | `action` | `String` | NOT NULL | Anchored event name |
-| `payloadHash` | `String` | NOT NULL | SHA-256 digest of anchored entity/event |
-| `previousHash` | `String` | NOT NULL | `blockHash` of block `N-1` (64 zeros for genesis) |
+| `payloadHash` | `String` | NOT NULL | SHA-256 digest of anchored entity/event (`dataHash`) |
+| `metadataHash` | `String` | nullable | SHA-256 digest of canonical `metadata` JSON |
+| `previousHash` | `String` | NOT NULL | `blockHash` of block `N-1` (64 zeros for genesis, `previousBlockHash`) |
 | `blockHash` | `String` | UNIQUE, NOT NULL | SHA-256 digest of block fields |
+| `signer` | `String` | nullable | Acting signer user ID or `SYSTEM` |
 | `metadata` | `Json` | nullable | Non-sensitive metadata |
 | `anchoredAt` | `DateTime` | default `now()` | Anchor timestamp |
 

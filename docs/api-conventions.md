@@ -228,3 +228,15 @@ router.get("/:id", authenticate, async (req, res, next) => {
 - `GET /api/evidence/:id/custody/verify` — Verify hash chain continuity, ECDSA P-256 transfer signatures, and detect custodian gaps (collector/previous custodian mismatch).
 - `POST /api/evidence/:id/verify` — Verify custody transfer chain, continuity, signatures, and optional encrypted digital file integrity (`MATCH` / `MISMATCH`, creating alerts on failure).
 - `GET /api/evidence/:id/download` — Decrypt and stream digital evidence file after integrity verification.
+
+---
+
+## Ledger & Joint Integrity Verification Endpoints
+
+- `GET /api/verify/document/:id` — Run `IntegrityService.verifyDocument`: jointly checks decrypted file SHA-256 vs DB hash vs LedgerBlock, `previousHash` chain, ECDSA P-256 signatures, and ledger `metadataHash`.
+- `GET /api/verify/evidence/:id` — Run `IntegrityService.verifyEvidence`: jointly checks file/evidence SHA-256 vs DB hash vs LedgerBlock, custody continuity/gaps, transfer signatures, and `metadataHash`.
+- `GET /api/verify/case/:id` — Run `IntegrityService.verifyCase`: returns consolidated integrity score (0–100), per-check `PASS`/`FAIL` results, and document/evidence breakdowns.
+- `GET /api/ledger/verify-chain` — Verify the entire `ledger_blocks` hash chain via `PostgresLedger.verifyChain()`.
+- `GET /api/ledger/blocks` — Paginated, filterable (`entityType`, `entityId`, `action`, `q`) Ledger Explorer listing.
+- `GET /api/ledger/blocks/:id/verify` — Verify an individual `LedgerBlock` by UUID or `blockHash`.
+- `POST /api/ledger/checkpoint` — Anchor an explicit `AUDIT_LOG` checkpoint block on demand.

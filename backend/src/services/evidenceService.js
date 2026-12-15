@@ -18,6 +18,7 @@ const {
   verifySignatureWithPublicKey,
 } = require("../utils/keys");
 const { AuditService } = require("./auditService");
+const { PostgresLedger } = require("./ledger/PostgresLedger");
 
 const SAFE_ACTOR_SELECT = {
   id: true,
@@ -254,6 +255,33 @@ async function registerEvidence({
         },
       });
 
+      if (tx.ledgerBlock) {
+        const ledger = new PostgresLedger({ db });
+        const block = await ledger.anchor(
+          {
+            entityType: "EVIDENCE",
+            entityId: ev.id,
+            action: "EVIDENCE_REGISTERED",
+            dataHash: ev.sha256Hash,
+            metadata: {
+              caseId: ev.caseId,
+              evidenceNumber: ev.evidenceNumber,
+              type: ev.type,
+              collectionLocation: ev.collectionLocation || null,
+            },
+            signer: user.id,
+          },
+          { tx }
+        );
+        ev.blockchainTxHash = block.blockHash;
+        if (typeof tx.evidence.update === "function") {
+          await tx.evidence.update({
+            where: { id: ev.id },
+            data: { blockchainTxHash: block.blockHash },
+          });
+        }
+      }
+
       await AuditService.log(
         "EVIDENCE_UPLOADED",
         user,
@@ -408,6 +436,28 @@ async function initiateEvidenceTransfer({
       });
     }
 
+    if (tx.ledgerBlock) {
+      const ledger = new PostgresLedger({ db });
+      await ledger.anchor(
+        {
+          entityType: "EVIDENCE_TRANSFER",
+          entityId: transfer.id,
+          action: "EVIDENCE_TRANSFER_INITIATED",
+          dataHash: entryHash,
+          metadata: {
+            evidenceId: evidence.id,
+            evidenceNumber: evidence.evidenceNumber,
+            caseId: evidence.caseId,
+            fromUserId,
+            toUserId: toUser.id,
+            toLocation: transfer.toLocation,
+          },
+          signer: user.id,
+        },
+        { tx }
+      );
+    }
+
     await AuditService.log(
       "EVIDENCE_TRANSFER_INITIATED",
       user,
@@ -537,6 +587,33 @@ async function acceptEvidenceTransfer({
           signature: receiverSignature,
           algorithm: KEY_ALGORITHM,
         },
+      });
+    }
+
+    if (tx.ledgerBlock) {
+      const ledger = new PostgresLedger({ db });
+      const block = await ledger.anchor(
+        {
+          entityType: "EVIDENCE_TRANSFER",
+          entityId: updatedTransfer.id,
+          action: "EVIDENCE_TRANSFER_ACCEPTED",
+          dataHash: updatedTransfer.entryHash,
+          metadata: {
+            evidenceId: evidence.id,
+            evidenceNumber: evidence.evidenceNumber,
+            caseId: evidence.caseId,
+            fromUserId: updatedTransfer.fromUserId,
+            toUserId: updatedTransfer.toUserId,
+            acceptedAt: acceptedAt.toISOString(),
+          },
+          signer: user.id,
+        },
+        { tx }
+      );
+      updatedTransfer.blockchainTxHash = block.blockHash;
+      await tx.evidenceTransfer.update({
+        where: { id: updatedTransfer.id },
+        data: { blockchainTxHash: block.blockHash },
       });
     }
 

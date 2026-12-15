@@ -8,8 +8,10 @@
 
 const { GENESIS_HASH, computeAuditEntryHash } = require("../utils/hash");
 const defaultPrisma = require("../config/database");
+const { PostgresLedger } = require("./ledger/PostgresLedger");
 
 const AUDIT_ADVISORY_LOCK_KEY = 8421001;
+const DEFAULT_AUDIT_CHECKPOINT_INTERVAL = 5;
 
 const SENSITIVE_KEY_PATTERN =
   /^(password|passwordhash|mfasecret|encryptedprivatekey|privatekey|secret|token|accesstoken|refreshtoken|authorization)$/i;
@@ -103,7 +105,7 @@ class AuditService {
         createdAt,
       });
 
-      return tx.auditLog.create({
+      const created = await tx.auditLog.create({
         data: {
           action,
           entityType,
@@ -118,6 +120,39 @@ class AuditService {
           createdAt,
         },
       });
+
+      const interval =
+        options.checkpointInterval ??
+        (parseInt(process.env.AUDIT_CHECKPOINT_INTERVAL || "", 10) ||
+          DEFAULT_AUDIT_CHECKPOINT_INTERVAL);
+
+      if (
+        tx.ledgerBlock &&
+        interval > 0 &&
+        created.sequence &&
+        created.sequence % interval === 0
+      ) {
+        const ledger = options.ledger || new PostgresLedger({ db });
+        await ledger.anchor(
+          {
+            entityType: "AUDIT_LOG",
+            entityId: created.id,
+            action: "AUDIT_CHAIN_CHECKPOINT",
+            dataHash: created.entryHash,
+            metadata: {
+              sequence: created.sequence,
+              auditAction: created.action,
+              auditedEntityType: created.entityType,
+              auditedEntityId: created.entityId,
+              caseId: created.caseId || null,
+            },
+            signer: userId || "SYSTEM",
+          },
+          { tx }
+        );
+      }
+
+      return created;
     };
 
     if (options.tx) {
@@ -217,10 +252,42 @@ class AuditService {
       actualHash: null,
     };
   }
+
+  /**
+   * Explicitly anchor an audit-chain checkpoint to the ledger on demand.
+   */
+  static async anchorCheckpoint({
+    db = defaultPrisma,
+    ledger = null,
+    signer = "SYSTEM",
+  } = {}) {
+    const latest = await db.auditLog.findFirst({
+      orderBy: { sequence: "desc" },
+    });
+    if (!latest) {
+      throw new Error("Cannot anchor audit checkpoint: no audit entries exist.");
+    }
+    const targetLedger = ledger || new PostgresLedger({ db });
+    return targetLedger.anchor({
+      entityType: "AUDIT_LOG",
+      entityId: latest.id,
+      action: "AUDIT_CHAIN_CHECKPOINT",
+      dataHash: latest.entryHash,
+      metadata: {
+        sequence: latest.sequence,
+        auditAction: latest.action,
+        auditedEntityType: latest.entityType,
+        auditedEntityId: latest.entityId,
+        caseId: latest.caseId || null,
+      },
+      signer,
+    });
+  }
 }
 
 module.exports = {
   AuditService,
   sanitizeAuditMetadata,
   AUDIT_ADVISORY_LOCK_KEY,
+  DEFAULT_AUDIT_CHECKPOINT_INTERVAL,
 };

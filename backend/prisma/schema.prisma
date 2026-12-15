@@ -419,8 +419,10 @@ model LedgerBlock {
   entityId     String
   action       String
   payloadHash  String
+  metadataHash String?
   previousHash String
   blockHash    String           @unique
+  signer       String?
   metadata     Json?
   anchoredAt   DateTime         @default(now())
 

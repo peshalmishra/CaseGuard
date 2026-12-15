@@ -20,6 +20,7 @@ const TABS = [
   { id: "overview", label: "Overview" },
   { id: "documents", label: "Documents" },
   { id: "evidence", label: "Evidence" },
+  { id: "integrity", label: "Integrity" },
   { id: "timeline", label: "Timeline" },
   { id: "participants", label: "Participants" },
 ];
@@ -70,6 +71,22 @@ export default function CaseDetail() {
   const [docVerifyResults, setDocVerifyResults] = useState({});
   const [drawerEvidence, setDrawerEvidence] = useState(null);
 
+  // Joint Case Integrity report
+  const [integrityReport, setIntegrityReport] = useState(null);
+  const [integrityLoading, setIntegrityLoading] = useState(false);
+
+  const loadCaseIntegrity = useCallback(async () => {
+    setIntegrityLoading(true);
+    try {
+      const res = await api.get(`/verify/case/${id}`);
+      setIntegrityReport(res.data?.data || null);
+    } catch {
+      // Keep non-fatal if verification endpoint fails
+    } finally {
+      setIntegrityLoading(false);
+    }
+  }, [id]);
+
   const loadCaseDetail = useCallback(async () => {
     setLoading(true);
     setError("");
@@ -100,7 +117,8 @@ export default function CaseDetail() {
 
   useEffect(() => {
     loadCaseDetail();
-  }, [loadCaseDetail]);
+    loadCaseIntegrity();
+  }, [loadCaseDetail, loadCaseIntegrity]);
 
   useEffect(() => {
     if (!can("case:assign")) return;
@@ -226,6 +244,23 @@ export default function CaseDetail() {
             <h2 className="text-2xl font-bold text-gray-900">{caseData.title}</h2>
             <span className={`badge ${statusMeta.badge}`}>{statusMeta.label}</span>
             <span className={`badge ${priorityMeta.badge}`}>{priorityMeta.label}</span>
+            {integrityReport && (
+              <button
+                type="button"
+                data-testid="case-integrity-score-badge"
+                onClick={() => setActiveTab("integrity")}
+                className={`badge font-bold cursor-pointer ${
+                  integrityReport.verified && integrityReport.score === 100
+                    ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
+                    : integrityReport.score >= 70
+                    ? "bg-amber-100 text-amber-800 border border-amber-300"
+                    : "bg-red-100 text-red-800 border border-red-300"
+                }`}
+                title="View joint cryptographic integrity checks"
+              >
+                Integrity: {integrityReport.score}%
+              </button>
+            )}
           </div>
           <p className="text-sm text-gray-500 mt-1">
             {caseData.crimeType}
@@ -780,6 +815,172 @@ export default function CaseDetail() {
                   Assign to Case
                 </button>
               </form>
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === "integrity" && (
+        <div data-testid="case-integrity-panel" className="space-y-6">
+          <div className="card space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 flex-wrap">
+                <h3 className="text-base font-bold text-gray-900">
+                  Joint Cryptographic Integrity Report
+                </h3>
+                {integrityReport && (
+                  <span
+                    className={`badge font-bold ${
+                      integrityReport.verified
+                        ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
+                        : "bg-red-100 text-red-800 border border-red-300"
+                    }`}
+                  >
+                    {integrityReport.verified
+                      ? `VERIFIED · ${integrityReport.score}%`
+                      : `FAILED · ${integrityReport.score}%`}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {can("ledger:verify") && (
+                  <Link to="/ledger" className="btn-secondary text-xs py-1.5 px-3">
+                    Ledger Explorer →
+                  </Link>
+                )}
+                <button
+                  type="button"
+                  onClick={loadCaseIntegrity}
+                  disabled={integrityLoading}
+                  className="btn-primary text-xs py-1.5 px-3"
+                >
+                  {integrityLoading ? "Verifying..." : "Re-verify Case Integrity"}
+                </button>
+              </div>
+            </div>
+
+            {!integrityReport ? (
+              <p className="text-xs text-gray-500">
+                {integrityLoading ? "Running joint integrity checks..." : "Click Re-verify Case Integrity to inspect."}
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {integrityReport.checks?.map((chk) => (
+                  <div
+                    key={chk.key}
+                    className={`rounded-xl border p-3.5 space-y-1 text-xs ${
+                      chk.passed
+                        ? "bg-emerald-50/60 border-emerald-200"
+                        : "bg-red-50 border-red-300"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-gray-900">{chk.label}</span>
+                      <span
+                        className={`badge font-bold ${
+                          chk.passed
+                            ? "bg-emerald-600 text-white"
+                            : "bg-red-600 text-white"
+                        }`}
+                      >
+                        {chk.status}
+                      </span>
+                    </div>
+                    <p className="text-gray-600">{chk.details}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {integrityReport?.documents?.length > 0 && (
+            <div className="card space-y-3">
+              <h4 className="text-sm font-bold text-gray-900">Document Integrity Breakdown</h4>
+              <div className="space-y-2.5">
+                {integrityReport.documents.map((d) => (
+                  <div
+                    key={d.entityId}
+                    className="rounded-xl border border-gray-200 p-3 text-xs space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-semibold text-gray-900">{d.title}</span>
+                      <span
+                        className={`badge font-bold ${
+                          d.verified
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-red-100 text-red-800"
+                        }`}
+                      >
+                        {d.status} ({d.score}%)
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {d.checks.map((c) => (
+                        <span
+                          key={c.key}
+                          title={c.details}
+                          className={`px-2 py-0.5 rounded text-[11px] font-medium ${
+                            c.passed
+                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              : "bg-red-50 text-red-700 border border-red-200"
+                          }`}
+                        >
+                          {c.label}: {c.status}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {integrityReport?.evidence?.length > 0 && (
+            <div className="card space-y-3">
+              <h4 className="text-sm font-bold text-gray-900">Evidence & Custody Breakdown</h4>
+              <div className="space-y-2.5">
+                {integrityReport.evidence.map((e) => (
+                  <div
+                    key={e.entityId}
+                    className="rounded-xl border border-gray-200 p-3 text-xs space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <Link
+                        to={`/evidence/${e.entityId}`}
+                        className="font-semibold text-navy-700 hover:underline"
+                      >
+                        <span className="font-mono mr-1.5">{e.evidenceNumber}</span>
+                        {e.title}
+                      </Link>
+                      <span
+                        className={`badge font-bold ${
+                          e.verified
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-red-100 text-red-800"
+                        }`}
+                      >
+                        {e.status} ({e.score}%)
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {e.checks.map((c) => (
+                        <span
+                          key={c.key}
+                          title={c.details}
+                          className={`px-2 py-0.5 rounded text-[11px] font-medium ${
+                            c.passed
+                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              : "bg-red-50 text-red-700 border border-red-200"
+                          }`}
+                        >
+                          {c.label}: {c.status}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>

@@ -25,6 +25,8 @@ const {
   createRequireCaseAccess,
 } = require("../middleware/auth");
 const { recordAuditLog } = require("../utils/audit");
+const { sha256, canonicalJson } = require("../utils/hash");
+const { PostgresLedger } = require("../services/ledger/PostgresLedger");
 const { createUploadMiddleware } = require("../middleware/upload");
 const { LocalEncryptedStorage } = require("../services/storage/LocalEncryptedStorage");
 const {
@@ -358,6 +360,33 @@ function createCasesRouter({
                 : "CASE_CREATOR",
           },
         });
+
+        if (tx.ledgerBlock) {
+          const ledger = new PostgresLedger({ db });
+          await ledger.anchor(
+            {
+              entityType: "CASE",
+              entityId: newCase.id,
+              action: "CASE_CREATED",
+              dataHash: sha256(
+                canonicalJson({
+                  caseId: newCase.id,
+                  caseNumber: newCase.caseNumber,
+                  title: newCase.title,
+                  crimeType: newCase.crimeType,
+                  createdById: newCase.createdById,
+                })
+              ),
+              metadata: {
+                caseNumber: newCase.caseNumber,
+                title: newCase.title,
+                status: newCase.status,
+              },
+              signer: req.user.id,
+            },
+            { tx }
+          );
+        }
 
         await recordAuditLog(tx, {
           action: "CASE_CREATED",

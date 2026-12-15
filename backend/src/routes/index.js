@@ -16,6 +16,8 @@ const searchRoutes = require("./search");
 const dashboardRoutes = require("./dashboard");
 const auditRoutes = require("./audit");
 const usersRoutes = require("./users");
+const verifyRoutes = require("./verify");
+const ledgerRoutes = require("./ledger");
 
 // ── API Routes ────────────────────────────────────────────────────────────────
 router.use("/auth", authRoutes);
@@ -26,5 +28,7 @@ router.use("/search", searchRoutes);
 router.use("/dashboard", dashboardRoutes);
 router.use("/audit", auditRoutes);
 router.use("/users", usersRoutes);
+router.use("/verify", verifyRoutes);
+router.use("/ledger", ledgerRoutes);
 
 module.exports = router;
